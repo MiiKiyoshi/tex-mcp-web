@@ -9,6 +9,8 @@
 
 **Comment on your paper's PDF, and the coding agent that did the research fixes the LaTeX.**
 
+It cuts the cost of giving feedback, without limiting what the agent can do.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
   <img alt="Two ways a paper is revised with a model today, and tex-mcp-web below them. In a chat window, a sentence is copied out of the paper and pasted in, the model asks which paragraph is meant, and the change has to be found again in the paper. A one-shot rewrite takes one passage and returns nicer words, and never sees the code, the runs and logs, what was decided or the rest of the paper. With tex-mcp-web, five numbered comments on the PDF ask for a number, for the spread in a table, for a legend that can be read, for a cut to the page limit and for an answer to a co-author. One press of Call agent sends them to the terminal of the session that ran the analysis and wrote the paper. It reads the comments and its own logs, edits the paper and the script that draws the figure, compiles, and answers each thread: new wording to apply or reject, with the same claim fixed in the abstract, a rebuilt table, a redrawn figure, the cut, and a reply drafted for Overleaf that only you send." src="docs/images/overview.png">
