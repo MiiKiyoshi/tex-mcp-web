@@ -118,6 +118,11 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
 
   // While files move, both buttons wait and the one that moves them says so, whatever else
   // draws them again meanwhile: a Send that looked idle was pressed again and again.
+  // The project and the git remote the folder is linked to. An answer that comes back after
+  // either changed, as when the project was disconnected meanwhile, is about a link that is
+  // gone and is not shown: it put git pull back in the top bar of a disconnected paper.
+  const link = () => `${overleaf.project() ?? ""} ${overleaf.remote() ?? ""}`;
+
   function renderGitButtons() {
     const pull = $("#git-pull-btn");
     const push = $("#git-push-btn");
@@ -198,6 +203,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
   // A pull or push that does not go through says why in Settings.
   async function overleafGitAction(action, commit) {
     if (state.files) return overleafFilesAction({ fetch: "read", pull: "get", push: "send" }[action]);
+    const linked = link();
     for (const id of ["#git-pull-btn", "#git-push-btn", "#overleaf-sync-comments-btn"]) $(id).disabled = true;
     if (action !== "fetch") {
       $("#overleaf-git-state").textContent = action === "pull" ? "Running git pull from Overleaf…"
@@ -217,6 +223,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
       if (action !== "fetch") state.moving = null;
       if (!response) renderGitButtons();
     }
+    if (link() !== linked) return renderGitButtons();
     if (response.ok) {
       renderOverleafGit(await response.json());
       if (action !== "fetch" && $("#settings-dialog").open) {
@@ -245,6 +252,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     const sending = state.files?.send ?? [];
     if (action === "send" && !confirm(`Send the edits to ${fileCount(sending.length)} (${sending.join(", ")}) to Overleaf, `
       + "for everyone in the project?")) return;
+    const linked = link();
     for (const id of ["#git-pull-btn", "#git-push-btn", "#overleaf-sync-comments-btn"]) $(id).disabled = true;
     if (action !== "read") {
       $("#overleaf-git-state").textContent = action === "get" ? "Getting Overleaf's edits…" : "Sending to Overleaf…";
@@ -263,6 +271,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
       if (action !== "read") state.moving = null;
       if (!response) renderGitButtons();
     }
+    if (link() !== linked) return renderGitButtons();
     if (response.ok) {
       renderOverleafFiles(await response.json());
       if (action !== "read" && $("#settings-dialog").open) {
