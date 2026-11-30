@@ -18,6 +18,7 @@
 <body>
 <div id="app">
   <header class="topbar">
+    <button id="files-btn" type="button" title="Files" aria-label="Files" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
     <h1>tex-mcp-web</h1>
     <span id="main-file" class="main-file">—</span>
     <nav class="view-tabs" aria-label="Workspace view">
@@ -48,6 +49,8 @@
           <!-- The source translated, under the Preview or the editor: a check mark once a language
                is configured, and with none the pane all the same. -->
           <button id="translation-btn" type="button" role="menuitem">Translation…</button>
+          <!-- Whether Split shows the Preview beside the Source. -->
+          <button id="split-preview-btn" type="button" role="menuitemcheckbox" aria-checked="true">Preview in Split</button>
           <button id="help-btn" type="button" role="menuitem">Help (?)</button>
           <button id="download-pdf-btn" type="button" role="menuitem">Download PDF</button>
           <button id="settings-menu-btn" type="button" role="menuitem">Settings…</button>
@@ -66,6 +69,19 @@
   </div>
 
   <main class="layout view-pdf">
+    <!-- The paper's folder (page/files.js), shown by the folder button in the top bar. -->
+    <aside id="files-panel" aria-label="Files">
+      <div class="files-head">
+        <span class="files-icon kind-folder" aria-hidden="true"></span>
+        <b id="files-root">Files</b>
+        <span id="files-count" class="files-count"></span>
+        <button id="files-root-more" class="files-more" type="button" title="New file, new folder, upload" aria-label="Folder menu" aria-haspopup="menu">⋯</button>
+        <input id="files-upload-input" type="file" multiple hidden>
+      </div>
+      <label class="files-search"><span class="files-icon" aria-hidden="true"></span>
+        <input id="files-search" type="search" placeholder="Search file names" aria-label="Search file names"></label>
+      <div id="files-tree" role="tree" aria-label="Paper files"></div>
+    </aside>
     <div id="workspace">
       <section id="pdf-pane">
         <div id="pdf-viewer">
@@ -116,9 +132,24 @@
           <select id="translation-file" aria-label="Source file to translate">
             <option value="">Auto</option>
           </select>
-          <span id="translation-page"></span><span id="translation-status"></span><span id="translation-tool"></span>
+          <span id="translation-page"></span><span id="translation-status"></span><label class="translation-sync" title="Scroll the translation with the editor"><input id="translation-sync" type="checkbox"> Sync</label><span id="translation-tool"></span>
+          <!-- The model that translates, picked from the user's list, and + to add one. -->
+          <select id="translation-model" aria-label="Model that translates" hidden></select>
+          <button id="translation-model-add-btn" type="button" title="Add or remove a translation model" aria-label="Add or remove a translation model" hidden>+</button>
           <button id="translation-font-smaller-btn" type="button" title="Smaller translation text" aria-label="Smaller translation text"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18 8 6l5 12M4.8 14h6.4M15 12h6"/></svg></button>
           <button id="translation-font-larger-btn" type="button" title="Larger translation text" aria-label="Larger translation text"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18 8 6l5 12M4.8 14h6.4M15 12h6M18 9v6"/></svg></button></div>
+        <form id="translation-model-form" class="translation-model-form" hidden>
+          <select id="translation-model-agent" aria-label="Agent"></select>
+          <input id="translation-model-name" list="translation-model-names" placeholder="model, e.g. claude-sonnet-5-5" aria-label="Model name" required>
+          <datalist id="translation-model-names">
+            <option value="claude-opus-5-5"><option value="claude-sonnet-5-5"><option value="claude-haiku-5-5"><option value="claude-fable-5-1">
+            <option value="gpt-6.1-sol">
+          </datalist>
+          <button type="submit">Add</button>
+          <button id="translation-model-remove-btn" type="button" title="Take the selected model off the list">Remove selected</button>
+          <button id="translation-model-cancel-btn" type="button">Close</button>
+          <span id="translation-model-note" class="translation-model-note"></span>
+        </form>
         <div id="translation-body"></div>
       </section>
     </div>
@@ -246,15 +277,12 @@
     <!-- Theme, text size, the key that sends a comment, the key letters on a comment's buttons
          and where the editor holds its cursor, filled in by shared/settings.js. -->
     <div id="settings-look"></div>
-    <!-- Where Split puts the translation. Shown once a language is configured. -->
+    <!-- Where the translation goes, set by dragging its box in a small picture of the panes,
+         as displays are arranged. Shown once a language is configured. -->
     <div id="translation-place" hidden>
-      <h4>Translation in Split</h4>
-      <div class="setting-choice" role="radiogroup" aria-label="Where Split puts the translation">
-        <button type="button" role="radio" data-place-choice="preview" aria-checked="true">Under the Preview</button>
-        <button type="button" role="radio" data-place-choice="source" aria-checked="false">Under the Source</button>
-        <button type="button" role="radio" data-place-choice="column" aria-checked="false">Beside the Source</button>
-        <button type="button" role="radio" data-place-choice="replace" aria-checked="false">In place of the Source</button>
-      </div>
+      <h4>Layout</h4>
+      <div class="arrange" data-arrange="layout" role="group" aria-label="Where the panes stand"></div>
+      <p class="arrange-hint">Drag a box to a column's edge to give it a column of its own, or onto the upper or lower half of another box to stack it there. <button id="arrange-reset-btn" type="button">Reset</button></p>
     </div>
     <p id="overleaf-status" class="overleaf-status" role="status"></p>
     <div class="dialog-actions">

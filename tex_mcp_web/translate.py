@@ -18,7 +18,7 @@ import re
 import shutil
 import subprocess
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -37,8 +37,9 @@ Rules:
 - Keep technical terms, method names, metrics and acronyms as the paper writes them; never transliterate them.
 - Glossary terms listed in the request stay as written.
 - Render LaTeX as readable text: drop formatting commands (\\textit, ~), write a citation as [*], name a reference such as Fig.~\\ref{{x}} by its kind (the figure), keep inline math as written without $ signs.
-- A paragraph may contain an itemize list or a caption; translate each item as its own line starting with "- ".
-{instructions}Return ONLY JSON: {{"t": {{"<id>": "<translation>", ...}}}} covering every id."""
+- Each paragraph comes as a JSON array of its source lines. Return an array with exactly as many strings, the i-th translating the i-th source line, so the translation lines up with the source line by line. Keep each line's own words on its line; where {language} word order forces a move, move as little as possible.
+- A line that holds only LaTeX markup with nothing to read becomes an empty string.
+{instructions}Return ONLY JSON: {{"t": {{"<id>": ["<line 1>", "<line 2>", ...], ...}}}} covering every id."""
 
 
 def system_prompt(language: str, instructions: str | None = None) -> str:
@@ -58,6 +59,8 @@ class Paragraph:
     line_start: int
     line_end: int
     text: str
+    # The source line of each of the text's lines; comment lines inside leave gaps.
+    numbers: tuple[int, ...] = field(default=(), compare=False)
 
     @property
     def key(self) -> str:
@@ -146,7 +149,8 @@ def split_paragraphs(text: str, file: str) -> list[Paragraph]:
         if current:
             body = "\n".join(line for _, line in current).strip()
             if _has_prose(body):
-                paragraphs.append(Paragraph(file, current[0][0], current[-1][0], body))
+                paragraphs.append(Paragraph(file, current[0][0], current[-1][0], body,
+                                            tuple(number for number, _ in current)))
             current.clear()
 
     uncommented = "\n".join(_COMMENT_LINE if raw.lstrip().startswith("%") else _INLINE_COMMENT.sub("", raw)
@@ -207,7 +211,7 @@ def load_glossary(terms_md: Path) -> list[str]:
 
 def build_request(paragraphs: list[Paragraph], glossary: list[str]) -> tuple[str, list[str]]:
     ids = [f"p{index + 1}" for index in range(len(paragraphs))]
-    blocks = {pid: paragraph.text for pid, paragraph in zip(ids, paragraphs)}
+    blocks = {pid: paragraph.text.split("\n") for pid, paragraph in zip(ids, paragraphs)}
     prompt = ""
     if glossary:
         prompt += "Glossary (keep as written): " + ", ".join(glossary) + "\n\n"
@@ -226,7 +230,24 @@ def parse_reply(reply: str, ids: list[str]) -> dict[str, str]:
         translated = None
     if translated is None:
         raise ValueError("no JSON object in the reply: " + (reply.strip()[:300] or "it printed nothing"))
-    return {pid: str(translated[pid]).strip() for pid in ids if pid in translated and str(translated[pid]).strip()}
+    found = {}
+    for pid in ids:
+        value = translated.get(pid)
+        text = "\n".join(str(line).strip() for line in value) if isinstance(value, list) else str(value or "").strip()
+        if text.strip():
+            found[pid] = text
+    return found
+
+
+def fit_lines(translation: str, count: int) -> str:
+    """*translation* as exactly *count* lines, as the source has: short of lines, empty ones
+    follow; over, the last ones join the last line."""
+    lines = translation.split("\n")
+    if len(lines) < count:
+        lines += [""] * (count - len(lines))
+    elif len(lines) > count:
+        lines = lines[:count - 1] + [" ".join(line for line in lines[count - 1:] if line)]
+    return "\n".join(lines)
 
 
 # Environment the review server inherits from the Claude Code session that started
@@ -277,9 +298,71 @@ def run_command(command: list[str], prompt: str, cwd: Path, system: str) -> str:
     return completed.stdout
 
 
+# The agents the translation pane can add a model of, each run once with nothing of its own
+# loaded: no tools, MCP servers, settings or instruction files. Codex runs from a CODEX_HOME of
+# its own that holds only the user's login, with its tools turned off and short instructions,
+# which cuts what a run sends from about 22k tokens to about 5k.
+TRANSLATION_AGENTS = ("claude", "codex")
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}")
+_AGENT_SYSTEM = "You translate LaTeX paper text. Print only the translation."
+_CODEX_OFF = ("shell_tool", "unified_exec", "unified_exec_tty", "multi_agent", "apps", "plugins",
+              "remote_plugin", "browser_use", "browser_use_external", "computer_use",
+              "image_generation", "view_image", "goals", "sleep_tool", "skill_search", "tool_suggest",
+              "collaboration_modes", "hooks", "in_app_browser", "in_app_chat",
+              "in_app_local_automation", "shell_snapshot", "mentions_v2",
+              "skill_mcp_dependency_install", "deferred_tool_world_state", "incremental_tools",
+              "code_mode_host", "realtime_conversation", "tool_search_always_defer_mcp_tools")
+
+
+def _codex_home() -> Path:
+    """The CODEX_HOME translation runs Codex from: the user's login linked in, and the short
+    instructions it is given in place of Codex's own."""
+    from .config import user_config_dir
+
+    home = user_config_dir() / "codex-home"
+    home.mkdir(parents=True, exist_ok=True)
+    login = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    link = home / "auth.json"
+    if login.is_file() and not link.exists():
+        link.symlink_to(login)
+    instructions = home / "instructions.md"
+    if not instructions.is_file():
+        instructions.write_text(_AGENT_SYSTEM + "\n", encoding="utf-8")
+    return home
+
+
+def agent_command(agent: str, model: str) -> list[str]:
+    """The command line that translates with *model* of *agent*, the program found on the
+    server's PATH or in the usual per-user folders. Raises ValueError for an unknown agent, a
+    model name that is not one, or a program that is not installed."""
+    if agent not in TRANSLATION_AGENTS:
+        raise ValueError(f"agent must be one of {', '.join(TRANSLATION_AGENTS)}")
+    if not _MODEL_NAME.fullmatch(model):
+        raise ValueError("a model name has only letters, digits and . _ : - [ ]")
+    home = Path.home()
+    program = shutil.which(agent) or next(
+        (str(path) for path in (home / ".local/bin" / agent, home / ".npm-global/bin" / agent)
+         if path.is_file() and os.access(path, os.X_OK)), None)
+    if program is None:
+        raise ValueError(f"{agent} is not installed on this machine")
+    if agent == "claude":
+        return [program, "-p", "--model", model, "--tools", "", "--strict-mcp-config",
+                "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
+                "--system-prompt", _AGENT_SYSTEM]
+    home = _codex_home()
+    disabled = [word for feature in _CODEX_OFF for word in ("--disable", feature)]
+    return ["/usr/bin/env", f"CODEX_HOME={home}", program, "exec", "-m", model,
+            "--skip-git-repo-check", "--ephemeral", "--ignore-rules", "-s", "read-only",
+            "--color", "never", "-c", "project_doc_max_bytes=0", "-c", 'model_reasoning_effort="low"',
+            "-c", f'model_instructions_file="{home / "instructions.md"}"', "-c", 'web_search="disabled"',
+            *disabled, "-"]
+
+
 def command_label(command: list[str]) -> str:
     """The command's program by its name, without its folder or Windows' ``.exe``, and the
     model it names with ``--model X``, ``--model=X`` or ``-m X``."""
+    if re.split(r"[/\\]", command[0])[-1] == "env":   # env NAME=value program ...
+        command = [word for word in command[1:] if "=" not in word or word.startswith("-")]
     name = re.split(r"[/\\]", command[0])[-1]
     name = name[:-4] if name.lower().endswith(".exe") else name
     for index, word in enumerate(command[1:], start=1):
@@ -316,7 +399,10 @@ class Translator:
         seen: set[str] = set()
         out = []
         for paragraph in paragraphs:
-            if self.store.get(paragraph.key) is None and paragraph.key not in seen:
+            kept = self.store.get(paragraph.key)
+            # A translation kept from before it went line by line is translated again.
+            stale = kept is not None and kept.count("\n") != paragraph.text.count("\n")
+            if (kept is None or stale) and paragraph.key not in seen:
                 seen.add(paragraph.key)
                 out.append(paragraph)
         return out
@@ -335,7 +421,8 @@ class Translator:
                 batch = todo[start:start + BATCH]
                 prompt, ids = build_request(batch, self.glossary)
                 found = parse_reply(self.runner(prompt, self.workdir), ids)
-                self.store.put_many({p.key: found[pid] for pid, p in zip(ids, batch) if pid in found})
+                self.store.put_many({p.key: fit_lines(found[pid], p.text.count("\n") + 1)
+                                     for pid, p in zip(ids, batch) if pid in found})
             self.error = None
         except Exception as exc:  # reported to the panel; the next request retries
             logger.warning("translation failed: %s", exc)

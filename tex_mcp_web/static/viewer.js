@@ -25,6 +25,7 @@ import { createProblems } from "./page/problems.js";
 import { createBuild } from "./page/build.js";
 import { createSections } from "./page/sections.js";
 import { createTranslation } from "./page/translation.js";
+import { createFiles } from "./page/files.js";
 import { anchorLabel, commentQuote } from "./page/comment-places.js";
 import { createPlaces } from "./page/places.js";
 import { createOverleafProject } from "./page/overleaf-project.js";
@@ -149,10 +150,22 @@ const sections = createSections({
   panel: reach(() => panel, "openCompose", "actionButton"),
 });
 
+// The paper's folder on the left; a source file opens in the editor beside the Preview.
+const files = createFiles({
+  openSource: (file) => places.showInSource(file, 1),
+  refreshSources: () => {
+    if (source.started()) source.refreshFiles().catch((error) => console.error(error));
+  },
+  resized: () => requestAnimationFrame(() => {
+    source.resize();
+    pdf.refitSoon();
+  }),
+});
+
 const translation = createTranslation({
   wait: WAITS.translation,
   workspace,
-  source: reach(() => source, "file", "started", "cursorRow"),
+  source: reach(() => source, "file", "started", "cursorRow", "ace"),
   pdf: reach(() => pdf, "loaded", "currentPage"),
   showInSource: places.showInSource,
   digest: () => paper.digest(),
@@ -327,6 +340,7 @@ source.cursorMoved(() => {
   live.tellCursor();
 });
 source.drawn(() => live.renderCursors());
+source.drawn(() => translation.followScroll());
 // :make in the editor compiles as Ctrl+Enter does.
 source.compileAsked(() => build.compileFromKeys());
 // A suggested edit chosen in the editor opens in the leaf tab.
@@ -418,6 +432,9 @@ async function handleWebSocketMessage(message) {
     case "overleaf_waiting":
       overleaf.heardWaiting(message.count);
       break;
+    case "files_changed":
+      files.refresh().catch((error) => console.error(error));
+      break;
   }
 }
 
@@ -449,6 +466,7 @@ async function init() {
   pdf.attach();
   build.attach();
   translation.attach();
+  files.attach();
   source.attach();
   panel.attach();
   suggestedEdits.attach();

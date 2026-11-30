@@ -262,6 +262,39 @@ def translation_command(config: Config) -> list[str] | None:
         raise ValueError(f"{path}: {error}") from None
 
 
+def translation_models() -> list[dict[str, str]]:
+    """The models the translation pane offers, ``translation.models`` in the user's own
+    config file: ``[{agent: claude, model: ...}, ...]``. None there, or a broken file, is none."""
+    try:
+        data = yaml.safe_load(user_config_file().read_text(encoding="utf-8")) or {}
+        models = (data.get("translation") or {}).get("models") or []
+        return [{"agent": str(m["agent"]), "model": str(m["model"])} for m in models
+                if isinstance(m, dict) and "agent" in m and "model" in m]
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        return []
+
+
+def save_translation_models(models: list[dict[str, str]], command: list[str] | None = None) -> None:
+    """Write the pane's models, and with *command* the command that translates, into the
+    user's own config file, keeping whatever else it holds."""
+    path = user_config_file()
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a mapping")
+    translation = data.get("translation") if isinstance(data.get("translation"), dict) else {}
+    translation["models"] = models
+    if command is not None:
+        translation["command"] = command
+    data["translation"] = translation
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    shared_file.replace(temp, path)
+
+
 DEFAULT_CONFIG_NAME = ".tex-mcp-web.yaml"
 
 

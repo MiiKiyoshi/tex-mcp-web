@@ -59,7 +59,8 @@ from .comments import (
     source_offset,
 )
 from .compiler import CompileResult, compile_tex, earlier_pdf, output_pdf, source_dependencies
-from .config import DEFAULT_CONFIG_NAME, Config, get_main_file, get_watch_dir, load_config, translation_command
+from .config import (DEFAULT_CONFIG_NAME, Config, get_main_file, get_watch_dir, load_config,
+                     save_translation_models, translation_command, translation_models)
 from .structure import (
     AmbiguousSection,
     DocumentStructure,
@@ -92,6 +93,8 @@ from .tool import TOOL
 from .overleaf_live import TRACKED, LivePresence
 from .overleaf_sync import HandSync, NotConnected, ProjectSync, Uploads
 from .completion import bib_entries, defined_commands, defined_environments, labels
+from .files_panel import FilesPanel
+from .translate import (TRANSLATION_AGENTS, agent_command)
 from .translate import (Translator, TranslationStore, command_label, load_glossary, split_paragraphs,
                         store_name)
 from .watcher import Watcher, is_watched_source, matches_patterns
@@ -623,6 +626,8 @@ class TexMcpWebServer:
         app.router.add_post("/synctex/pdf-to-source", self._handle_synctex_backward)
         app.router.add_post("/synctex/source-to-pdf-words", self._handle_source_to_pdf_words)
         app.router.add_get("/translations", self._handle_translations)
+        app.router.add_get("/translation/models", self._handle_translation_models)
+        app.router.add_post("/translation/models", self._handle_translation_models)
         app.router.add_get("/completions", self._handle_completions)
         app.router.add_post("/goto", self._handle_goto)
         app.router.add_get("/image", self._handle_image)
@@ -643,6 +648,7 @@ class TexMcpWebServer:
         app.on_cleanup.append(lambda _app: self._stop_overleaf_live())
         self.review.add_routes(app)
         self.update.add_routes(app)
+        FilesPanel(self.watch_dir, self.broadcast).add_routes(app)
         return app
 
     # ----- compile + watch -----
@@ -3066,12 +3072,63 @@ class TexMcpWebServer:
             "status": "error" if failed else "pending" if missing else "ready",
             "error": translator.error,
             "paragraphs": [{"line_start": p.line_start, "line_end": p.line_end,
+                            "lines": list(p.numbers),
                             "on_page": any(p.line_start <= line <= p.line_end for line in on_page),
                             "text": translator.store.get(p.key)} for p in paragraphs],
         }
         if missing:
             translator.start(paragraphs)   # an error clears when this retry succeeds
         return web.json_response(body)
+
+    async def _handle_translation_models(self, request: web.Request) -> web.Response:
+        """The models the translation pane picks from, and which one translates. A POST
+        ``{action: add|select|remove, agent, model}`` adds a model and picks it, picks one, or
+        takes one off the list. Only the agents in TRANSLATION_AGENTS run, with a command built
+        here, so the page never names a program. A paper whose own config sets the command
+        keeps it, and the pane only shows it."""
+        locked = self.config.translation_command is not None
+        if request.method == "POST":
+            if locked:
+                return web.json_response(
+                    {"error": "this paper's .tex-mcp-web.yaml sets translation.command"}, status=409)
+            try:
+                body = await request.json()
+                action, agent, model = body["action"], str(body["agent"]), str(body["model"])
+                entry = {"agent": agent, "model": model}
+                models = translation_models()
+                if action == "remove":
+                    save_translation_models([m for m in models if m != entry])
+                elif action in ("add", "select"):
+                    command = agent_command(agent, model)
+                    if entry not in models:
+                        if action == "select":
+                            raise ValueError("that model is not on the list")
+                        models.append(entry)
+                    save_translation_models(models, command)
+                else:
+                    raise ValueError("action must be add, select or remove")
+            except (ValueError, KeyError, TypeError) as error:
+                return web.json_response({"error": str(error)}, status=400)
+        try:
+            command = translation_command(self.config)
+        except ValueError:
+            command = None
+        models = translation_models()
+        current = None
+        for index, entry in enumerate(models):
+            try:
+                if agent_command(entry["agent"], entry["model"]) == command:
+                    current = index
+                    break
+            except ValueError:
+                continue
+        return web.json_response({
+            "agents": list(TRANSLATION_AGENTS),
+            "models": models,
+            "current": current,
+            "locked": locked,
+            "label": command_label(command) if command else None,
+        })
 
     def _translator(self, language: str, command: list[str]) -> Translator:
         """The translator for the configured language, instructions and command. Its store is

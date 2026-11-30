@@ -12,6 +12,7 @@ from tex_mcp_web.translate import (
     build_request,
     load_glossary,
     paragraph_key,
+    fit_lines,
     parse_reply,
     split_paragraphs,
     store_name,
@@ -120,8 +121,8 @@ def test_only_changed_paragraphs_are_sent_again(tmp_path: Path):
 
     def runner(prompt, cwd):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        calls.append(sorted(blocks.values()))
-        return json.dumps({"t": {pid: "KO:" + text for pid, text in blocks.items()}})
+        calls.append(sorted("\n".join(lines) for lines in blocks.values()))
+        return json.dumps({"t": {pid: ["KO:" + line for line in lines] for pid, lines in blocks.items()}})
 
     store = TranslationStore(tmp_path / "translations.json")
     translator = Translator(store, [], tmp_path, runner=runner)
@@ -204,7 +205,7 @@ def test_system_prompt_names_the_language_and_adds_instructions():
     prompt = system_prompt("Korean", "Keep cell names in English.\n\n  Write plainly. ")
     assert "into Korean" in prompt and "academic Korean" in prompt
     assert "- Keep cell names in English.\n- Write plainly.\n" in prompt
-    assert prompt.endswith('{"t": {"<id>": "<translation>", ...}} covering every id.')
+    assert prompt.endswith('{"t": {"<id>": ["<line 1>", "<line 2>", ...], ...}} covering every id.')
     assert "cell names" not in system_prompt("Korean")
 
 
@@ -291,7 +292,7 @@ def test_a_stand_in_command_translates_through_its_input_and_chatter_around_the_
         "blocks = json.loads(request.split('Paragraphs (JSON):\\n', 1)[1])\n"
         "print('Here is the translation:')\n"
         "print('```json')\n"
-        "print(json.dumps({'t': {pid: 'KO ' + text for pid, text in blocks.items()}}))\n"
+        "print(json.dumps({'t': {pid: ['KO ' + line for line in lines] for pid, lines in blocks.items()}}))\n"
         "print('```')\n", encoding="utf-8")
     translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
                             language="Korean", command=[sys.executable, str(script)])
@@ -348,3 +349,13 @@ def test_a_program_that_is_missing_is_told_by_how_it_was_named(tmp_path):
     assert translate.command_label(["/usr/local/bin/tool", "-m", "small"]) == "tool · small"
     assert translate.command_label(["tool.EXE"]) == "tool"
 
+
+def test_a_paragraph_is_translated_line_by_line():
+    """Each source line gets its own line of translation, so the two line up; a reply with
+    too few or too many lines is fitted to the source's count."""
+    paragraph = split_paragraphs("One two three.\n% note\nFour five six.\n", "a.tex")[0]
+    assert paragraph.numbers == (1, 3)
+    prompt, ids = build_request([paragraph], [])
+    assert json.dumps(["One two three.", "Four five six."]) in prompt
+    assert parse_reply('{"t": {"p1": ["하나 둘 셋.", "넷 다섯 여섯."]}}', ids) == {"p1": "하나 둘 셋.\n넷 다섯 여섯."}
+    assert fit_lines("a", 3) == "a\n\n" and fit_lines("a\nb\nc", 2) == "a\nb c"

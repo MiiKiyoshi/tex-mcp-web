@@ -3632,8 +3632,8 @@ def _translation_project(project, server, runner):
 def _echo_runner(calls):
     def runner(prompt, cwd):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        calls.append(list(blocks.values()))
-        return json.dumps({"t": {pid: "T " + text.split()[0] for pid, text in blocks.items()}})
+        calls.append(["\n".join(lines) for lines in blocks.values()])
+        return json.dumps({"t": {pid: ["T " + line.split()[0] for line in lines] for pid, lines in blocks.items()}})
     return runner
 
 

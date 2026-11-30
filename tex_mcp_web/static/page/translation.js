@@ -149,16 +149,34 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
       : data.status === "error" ? `Translation failed: ${data.error}`
       : data.error ? `The translation command failed: ${data.error}. Showing saved translations.` : "";
     status.title = status.textContent;
-    const items = data.paragraphs.map((paragraph) => h("p", {
-      class: ["translation-para", paragraph.text ? "" : "pending", paragraph.on_page ? "on-page" : ""].join(" ").trim(),
-      title: `Open ${data.file}:${paragraph.line_start}-${paragraph.line_end} in the editor`,
-      data: { start: paragraph.line_start, end: paragraph.line_end },
-      onclick: () => showInSource(data.file, paragraph.line_start),
-    }, h("span", {
-      class: "translation-line",
-      text: paragraph.line_start === paragraph.line_end
-        ? String(paragraph.line_start) : `${paragraph.line_start}–${paragraph.line_end}`,
-    }), h("span", { class: "translation-text", text: paragraph.text ?? "Translating…" })));
+    const items = data.paragraphs.map((paragraph) => {
+      const lines = paragraph.text?.split("\n");
+      const byLine = lines && paragraph.lines?.length > 1 && lines.length === paragraph.lines.length;
+      const attributes = {
+        class: ["translation-para", byLine ? "by-line" : "", paragraph.text ? "" : "pending",
+          paragraph.on_page ? "on-page" : ""].join(" ").replace(/ +/g, " ").trim(),
+        title: `Open ${data.file}:${paragraph.line_start}-${paragraph.line_end} in the editor`,
+        data: { start: paragraph.line_start, end: paragraph.line_end },
+        onclick: () => showInSource(data.file, paragraph.line_start),
+      };
+      // Translated line by line: each source line's translation beside its own number.
+      if (byLine) {
+        return h("div", attributes, ...lines.map((line, index) => h("div", {
+          class: "translation-row",
+          data: { line: paragraph.lines[index] },
+          onclick: (event) => {
+            event.stopPropagation();
+            showInSource(data.file, paragraph.lines[index]);
+          },
+        }, h("span", { class: "translation-line", text: String(paragraph.lines[index]) }),
+        h("span", { class: "translation-text", text: line }))));
+      }
+      return h("div", attributes, h("span", {
+        class: "translation-line",
+        text: paragraph.line_start === paragraph.line_end
+          ? String(paragraph.line_start) : `${paragraph.line_start}–${paragraph.line_end}`,
+      }), h("span", { class: "translation-text", text: paragraph.text ?? "Translating…" }));
+    });
     body.replaceChildren(...items);
     markTranslationCursor();
     const first = items.find((item) => item.classList.contains("on-page"));
@@ -198,6 +216,35 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     if (above || below) body.scrollTop = Math.max(0, item.offsetTop - 8);
   }
 
+  // With Sync on, the translation scrolls with the editor while both show the same file: the
+  // paragraph holding the editor's top line comes to the top, as far into it as that line is.
+  function followSourceScroll() {
+    if (!translating() || !$("#translation-sync").checked || !source.started()) return;
+    if (translation.file !== source.file()) return;
+    const editor = source.ace();
+    const top = editor.renderer.getScrollTop();
+    if (top === translation.syncedTop) return;
+    translation.syncedTop = top;
+    // The top screen row, wrapped lines counted, as the file's line it shows.
+    const screenRow = top / (editor.renderer.lineHeight || 1);
+    const line = editor.session.screenToDocumentPosition(Math.floor(screenRow), 0).row + 1;
+    const body = $("#translation-body");
+    const items = [...body.children].filter((item) => item.dataset.start);
+    const item = items.find((p) => line <= Number(p.dataset.end) + 1) ?? items.at(-1);
+    if (!item) return;
+    // A paragraph translated line by line puts the row of the editor's top line at the top.
+    const rows = [...item.querySelectorAll(".translation-row")];
+    const row = rows.find((r) => Number(r.dataset.line) >= line) ?? rows.at(-1);
+    if (row) {
+      body.scrollTop = Math.max(0, row.offsetTop - 8);
+      return;
+    }
+    const start = Number(item.dataset.start);
+    const end = Number(item.dataset.end);
+    const into = Math.max(0, Math.min(1, (line - start) / Math.max(1, end - start + 1)));
+    body.scrollTop = Math.max(0, item.offsetTop - 8 + into * item.offsetHeight);
+  }
+
   // The translation's type size, kept for next time, stepped as the editor's is.
   function translationFontSize() {
     let stored = 0;
@@ -211,9 +258,92 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     $("#translation-body").style.fontSize = `${size}px`;
   }
 
+  // The models the pane picks from, kept in the user's own config file. A pick or an addition
+  // changes the command that translates, and paragraphs not yet translated use it.
+  async function loadTranslationModels(data = null) {
+    if (data === null) {
+      const response = await fetch("/translation/models");
+      if (!response.ok) return;
+      data = await response.json();
+    }
+    const select = $("#translation-model");
+    const options = data.models.map((entry, index) =>
+      h("option", { value: String(index), text: `${entry.agent} · ${entry.model}` }));
+    if (data.current === null) {
+      options.unshift(h("option", { value: "", text: data.label ?? "No model", disabled: true }));
+    }
+    select.replaceChildren(...options);
+    select.value = data.current === null ? "" : String(data.current);
+    select.disabled = data.locked;
+    select.title = data.locked ? "This paper's .tex-mcp-web.yaml sets translation.command" : "Model that translates";
+    select.hidden = false;
+    $("#translation-tool").hidden = true;
+    $("#translation-model-add-btn").hidden = data.locked;
+    $("#translation-model-agent").replaceChildren(...data.agents.map((agent) => h("option", { value: agent, text: agent })));
+    translation.models = data.models;
+  }
+
+  async function postTranslationModel(action, entry) {
+    const note = $("#translation-model-note");
+    const response = await fetch("/translation/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ...entry }),
+    });
+    if (!response.ok) {
+      note.textContent = await responseError(response);
+      return false;
+    }
+    note.textContent = "";
+    await loadTranslationModels(await response.json());
+    scheduleTranslation(0);
+    return true;
+  }
+
+  function attachTranslationModels() {
+    const form = $("#translation-model-form");
+    const agentNote = () => {
+      $("#translation-model-note").textContent = $("#translation-model-agent").value === "codex"
+        ? "Codex sends about 5k tokens of its own with every run, Claude under 1k." : "";
+    };
+    $("#translation-model").addEventListener("change", (event) => {
+      const entry = translation.models?.[Number(event.target.value)];
+      if (entry) postTranslationModel("select", entry).catch((error) => console.error(error));
+    });
+    $("#translation-model-add-btn").addEventListener("click", () => {
+      form.hidden = !form.hidden;
+      agentNote();
+      if (!form.hidden) $("#translation-model-name").focus();
+    });
+    $("#translation-model-agent").addEventListener("change", agentNote);
+    $("#translation-model-cancel-btn").addEventListener("click", () => { form.hidden = true; });
+    $("#translation-model-remove-btn").addEventListener("click", () => {
+      const entry = translation.models?.[Number($("#translation-model").value)];
+      if (entry) postTranslationModel("remove", entry).catch((error) => console.error(error));
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const entry = { agent: $("#translation-model-agent").value, model: $("#translation-model-name").value.trim() };
+      postTranslationModel("add", entry).then((added) => {
+        if (added) {
+          $("#translation-model-name").value = "";
+          form.hidden = true;
+        }
+      }).catch((error) => console.error(error));
+    });
+    loadTranslationModels().catch((error) => console.error(error));
+  }
+
   function attach() {
+    attachTranslationModels();
     $("#translation-btn").addEventListener("click", () => setTranslation(!translationShown()));
     $("#translation-file").addEventListener("change", () => scheduleTranslation(0));
+    try { $("#translation-sync").checked = localStorage.getItem("texMcpTranslationSync") === "1"; } catch { /* off */ }
+    $("#translation-sync").addEventListener("change", (event) => {
+      try { localStorage.setItem("texMcpTranslationSync", event.target.checked ? "1" : "0"); } catch { /* per-viewer only */ }
+      translation.syncedTop = null;
+      followSourceScroll();
+    });
     $("#translation-body").style.fontSize = `${translationFontSize()}px`;
     $("#translation-font-smaller-btn").addEventListener("click", () => stepTranslationFontSize(-1));
     $("#translation-font-larger-btn").addEventListener("click", () => stepTranslationFontSize(1));
@@ -230,6 +360,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     applyLanguage: applyTranslationLanguage,
     schedule: scheduleTranslation,
     followCursor: followSourceCursor,
+    followScroll: followSourceScroll,
     followFile: followSourceFile,
   };
 }
