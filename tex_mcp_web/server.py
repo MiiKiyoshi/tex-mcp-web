@@ -1473,9 +1473,10 @@ class TexMcpWebServer:
 
     def _overleaf_adding(self) -> tuple[list[str], set[str]]:
         """The patterns of files only here that Send adds to Overleaf, and the paper's own
-        compiled output, which it never adds."""
-        stem = Path(self.config.main).with_suffix("")
-        return list(self.config.overleaf_add), {f"{stem}.pdf", f"{stem}.synctex.gz"}
+        compiled output, which it never adds: the PDF a build leaves at the top of the paper's
+        folder, wherever the main file is, and the SyncTeX record beside it."""
+        pdf = output_pdf(self.main_file, self.watch_dir)
+        return list(self.config.overleaf_add), {pdf.name, f"{pdf.stem}.synctex.gz"}
 
     async def _read_overleaf_files(self) -> None:
         hand = self.overleaf_hand

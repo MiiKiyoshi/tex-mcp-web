@@ -1482,6 +1482,25 @@ async def test_by_hand_send_adds_new_files_of_the_paper_and_leaves_others(paper,
         await opened.close()
 
 
+async def test_by_hand_send_leaves_the_compiled_pdf_of_a_main_file_in_a_subfolder(paper, overleaf_site) -> None:
+    """A build leaves its PDF at the top of the paper's folder, named after the main file,
+    also when the main file is in a subfolder. Send counts neither that PDF nor its SyncTeX
+    record as a new file, while a figure beside them goes."""
+    fake, link = overleaf_site
+    review = Review(paper, fake, link, sync=False)
+    review.main = "tex/body.tex"
+    opened = await review.open()
+    try:
+        await hand_ready(opened)
+        (paper / "body.pdf").write_bytes(b"%PDF compiled")
+        (paper / "body.synctex.gz").write_bytes(b"synctex")
+        (paper / "fig" / "more.pdf").write_bytes(b"%PDF a figure")
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == ["fig/more.pdf"]
+    finally:
+        await opened.close()
+
+
 async def test_by_hand_send_of_many_new_files_opens_overleafs_page_once(paper, overleaf_site) -> None:
     """Send uploads twenty new files into a folder made for them with the write token read once.
     Overleaf opens its editor's page for an account fifteen times a minute, so a Send that read
