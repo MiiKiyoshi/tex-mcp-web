@@ -26,9 +26,9 @@ Linux.
 </picture>
 
 Select words in the PDF, or draw a box over a figure or a table, and write what should change.
-**Call agent** sends all your comments at once. The agent edits the source, builds the PDF
-again and answers each comment. For a change of wording it shows the old and the new text, and
-you apply or reject it.
+**Call agent**, the bell above the comment list, sends all your comments at once. The agent
+edits the source, builds the PDF again and answers each comment. For a change of wording it
+shows the old and the new text, and you apply or reject it.
 
 The agent is the session you already work in. It wrote the code and ran the experiments, so it
 answers from that work, and nothing is copied into another tool.
