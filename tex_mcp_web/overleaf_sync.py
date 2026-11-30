@@ -1152,6 +1152,8 @@ class Uploads:
 _JOIN = {"encodeRanges": True, "supportsHistoryOT": True}
 # Seconds a request from the page waits for its session in the project, just opened.
 JOIN_WAIT = 10
+# How many documents a reading of where the files stand opens on Overleaf at once.
+OPEN_AT_ONCE = 6
 
 
 class HandSync(_Records):
@@ -1409,6 +1411,7 @@ class HandSync(_Records):
     async def _read_all(self) -> None:
         session = await self._session()
         _, docs, kept = self._editor()
+        followed = []
         for doc_id, path in docs.items():
             doc = self.docs.get(doc_id)
             if doc is None or doc.path != path:
@@ -1419,7 +1422,23 @@ class HandSync(_Records):
                     continue
                 self._load(doc)
                 self.docs[doc_id] = doc
-            read = await self._open(session, doc_id, kept)
+            followed.append((doc_id, doc))
+        # Opened a few at a time: one after another, a paper of many files took as many
+        # round trips to Overleaf before Get or Send could begin.
+        room = asyncio.Semaphore(OPEN_AT_ONCE)
+
+        async def open_one(doc_id: str):
+            async with room:
+                return await self._open(session, doc_id, kept)
+
+        opening = [asyncio.ensure_future(open_one(doc_id)) for doc_id, _ in followed]
+        try:
+            reads = await asyncio.gather(*opening)
+        except BaseException:
+            for task in opening:
+                task.cancel()
+            raise
+        for (doc_id, doc), read in zip(followed, reads):
             if isinstance(read, tuple):
                 self._theirs[doc_id] = read
                 if doc.status in ("unsupported", "stopped"):
