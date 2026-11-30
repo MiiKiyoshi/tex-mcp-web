@@ -9,7 +9,7 @@
 
 **Comment on your paper's PDF, and the coding agent that did the research fixes the LaTeX.**
 
-It cuts the cost of giving feedback, without limiting what the agent can do.
+It makes giving feedback easier, without limiting what the agent can do.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
