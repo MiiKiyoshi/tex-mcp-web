@@ -32,8 +32,9 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     gitTrouble: "",
     // Where a folder brought together with Overleaf by Get and Send stands, or null.
     files: null,
-    // The pull or push under way in a git clone, which this page asked for. In a folder synced
-    // by hand the server says what is under way, as files.moving.
+    // What this page asked for and has no answer to yet: pull or push in a git clone, get or
+    // send in a folder synced by hand, where the server also says what is under way, as
+    // files.moving, to every page.
     moving: null,
     overleafGitRead: 0,
     overleafGitTimer: null,
@@ -121,7 +122,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     const pull = $("#git-pull-btn");
     const push = $("#git-push-btn");
     const byHand = state.files;
-    const moving = byHand ? byHand.moving : state.moving;
+    const moving = byHand?.moving ?? state.moving;
     const pulling = moving === "get" || moving === "pull";
     const pushing = moving === "send" || moving === "push";
     for (const button of [pull, push]) {
@@ -247,8 +248,9 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     for (const id of ["#git-pull-btn", "#git-push-btn", "#overleaf-sync-comments-btn"]) $(id).disabled = true;
     if (action !== "read") {
       $("#overleaf-git-state").textContent = action === "get" ? "Getting Overleaf's edits…" : "Sending to Overleaf…";
-      // Shown at once. The server says the same until it is done, on every page that is open.
-      if (state.files) state.files = { ...state.files, moving: action };
+      // Shown at once, and held through a standing read before the press that arrives after
+      // it. The server says the same until it is done, on every page that is open.
+      state.moving = action;
       renderGitButtons();
     }
     state.overleafGitRead = Date.now();
@@ -258,7 +260,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     } finally {
       // Over, answered or not. What the server says next stands, and a request that did not
       // reach it leaves the buttons to be pressed again.
-      if (action !== "read" && state.files) state.files = { ...state.files, moving: undefined };
+      if (action !== "read") state.moving = null;
       if (!response) renderGitButtons();
     }
     if (response.ok) {
