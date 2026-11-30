@@ -1,6 +1,6 @@
 import pytest
 
-from tex_mcp_web import config
+from tex_mcp_web import config, overleaf
 from tex_mcp_web.shared.update import Update
 from tex_mcp_web.tool import TOOL
 
@@ -25,6 +25,13 @@ def no_user_translation(tmp_path, monkeypatch):
     """No test runs the translation command in the user's own config file, whatever that
     file holds on the machine running the tests. A test of that file writes it here."""
     monkeypatch.setattr(config, "user_config_file", lambda: tmp_path / "user-config" / "config.yaml")
+
+
+@pytest.fixture(autouse=True)
+def no_write_token_kept(monkeypatch):
+    """No write token read from one test's Overleaf is sent to the next one's, which may
+    answer on the same port."""
+    monkeypatch.setattr(overleaf, "_tokens", {})
 
 
 @pytest.fixture(autouse=True)

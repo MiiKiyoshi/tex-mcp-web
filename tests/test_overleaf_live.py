@@ -798,8 +798,8 @@ async def test_resolve_and_reopen_go_to_overleaf_first(review) -> None:
 
 
 async def test_picked_threads_go_to_overleaf_on_one_token(review) -> None:
-    """Threads resolved together ask Overleaf for the token to write with once, not once
-    each. What Overleaf refuses stays open on both, and none is archived."""
+    """Threads resolved together write with the token Overleaf gave once, and so do the writes
+    after them. What Overleaf refuses stays open on both, and none is archived."""
     client, server, fake = review
     fake.threads = {"t1": {"messages": [said("Ann", "One.")]}, "t2": {"messages": [said("Ann", "Two.")]}}
     fake.ranges += [on_the_words("t1"), on_the_words("t2", "Hi")]
@@ -810,10 +810,10 @@ async def test_picked_threads_go_to_overleaf_on_one_token(review) -> None:
     refused = await client.post("/comments/status", json={"ids": ids, "status": "resolved"})
     assert refused.status == 502 and [comment.status for comment in server.comments.list()] == ["open", "open"]
     fake.refuse_writes = False
-    pages = fake.pages_read
+    assert fake.pages_read == 1
     assert (await client.post("/comments/status", json={"ids": ids, "status": "resolved"})).status == 200
     assert sorted(fake.written) == [("resolve", "t1", "d-main"), ("resolve", "t2", "d-main")]
-    assert fake.pages_read == pages + 1
+    assert fake.pages_read == 1
     assert [comment.status for comment in server.comments.list()] == ["resolved", "resolved"]
     assert (await client.post("/comments/status", json={"ids": ids, "status": "archived"})).status == 409
     await page.close()

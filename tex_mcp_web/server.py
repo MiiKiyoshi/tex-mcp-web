@@ -1263,6 +1263,10 @@ class TexMcpWebServer:
             error = await follower.decide(str(data.get("path", "")), str(data.get("choice", "")))
         except NotConnected as error:
             return web.json_response({"error": str(error)}, status=409)
+        except overleaf.SignedOut as error:
+            return web.json_response({"error": f"{error} (the cookie has expired or is wrong)"}, status=401)
+        except overleaf.OverleafError as error:
+            return web.json_response({"error": str(error)}, status=502)
         if error:
             return web.json_response({"error": error}, status=400)
         return web.json_response({"ok": True})
@@ -1494,6 +1498,10 @@ class TexMcpWebServer:
                                                  else hand.send)
         except NotConnected as error:
             return web.json_response({"error": str(error)}, status=409)
+        except overleaf.SignedOut as error:
+            return web.json_response({"error": f"{error} (the cookie has expired or is wrong)"}, status=401)
+        except overleaf.OverleafError as error:
+            return web.json_response({"error": str(error)}, status=502)
         except (ConnectionError, asyncio.TimeoutError):
             return web.json_response({"error": "The connection to Overleaf closed before it answered. Try again."},
                                      status=502)

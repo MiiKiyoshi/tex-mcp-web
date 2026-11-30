@@ -23,10 +23,10 @@ import os
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from html import unescape
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import unquote, urlsplit
 
 import aiohttp
@@ -48,6 +48,14 @@ class OverleafError(Exception):
 
 class SignedOut(OverleafError):
     """Overleaf turned the cookie away: it has expired or was never right."""
+
+
+class _Forbidden(OverleafError):
+    """Overleaf answered a write 403, as it answers one whose token it does not know."""
+
+
+def _refused(status: int, message: str) -> OverleafError:
+    return (_Forbidden if status == 403 else OverleafError)(message)
 
 
 # ----- The cookie -----
@@ -238,6 +246,9 @@ class _Reader:
                     if missing_ok:
                         return None
                     raise OverleafError("Overleaf has no such project for this account; check the overleaf: link")
+                if response.status == 429:
+                    raise OverleafError("Overleaf is taking no more requests from this account for now (429); "
+                                        "wait a minute and try again")
                 if response.status >= 400:
                     raise OverleafError(f"Overleaf answered {response.status}")
                 if not json:
@@ -256,7 +267,7 @@ class _Reader:
                 if response.status in (301, 302, 303, 307, 308, 401):
                     raise SignedOut("Overleaf did not accept the cookie; paste a new one")
                 if response.status >= 300:
-                    raise OverleafError(f"Overleaf refused it ({response.status}); nothing was changed there")
+                    raise _refused(response.status, f"Overleaf refused it ({response.status}); nothing was changed there")
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             raise OverleafError(f"could not reach Overleaf, so it may or may not have arrived: "
                                 f"{error or 'no answer'}") from error
@@ -268,7 +279,7 @@ class _Reader:
                 if response.status in (301, 302, 303, 307, 308, 401):
                     raise SignedOut("Overleaf did not accept the cookie; paste a new one")
                 if response.status >= 300:
-                    raise OverleafError(f"Overleaf refused it ({response.status}); nothing was changed there")
+                    raise _refused(response.status, f"Overleaf refused it ({response.status}); nothing was changed there")
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             raise OverleafError(f"could not reach Overleaf, so it may or may not have gone: "
                                 f"{error or 'no answer'}") from error
@@ -296,15 +307,49 @@ def _session(server: str, cookie: tuple[str, str], timeout: float) -> aiohttp.Cl
                                  cookie_jar=aiohttp.DummyCookieJar())
 
 
+# The token Overleaf wants on a write, for each server and cookie. It belongs to the reviewer's
+# session, so the editor reads it from its page once and sends it with every write. Overleaf
+# opens that page for an account at most fifteen times a minute, so a write that read the page
+# each time was refused in the middle of a Send of many files.
+_tokens: dict[tuple[str, str], str] = {}
+
+
+def _token_key(read: _Reader) -> tuple[str, str]:
+    return read.server, read.session.headers.get("Cookie", "")
+
+
 async def _write_token(read: _Reader, project: str) -> str:
     """The token Overleaf wants on a write, which it gives in the editor's page."""
+    key = _token_key(read)
+    if key in _tokens:
+        return _tokens[key]
     page, _ = await read.get(f"/project/{project}", json=False)
     for tag in re.findall(r"<meta\b[^>]*>", page):
         if re.search(r"""name=["']ol-csrfToken["']""", tag):
             found = re.search(r"""content=["']([^"']+)["']""", tag)
             if found:
-                return unescape(found.group(1))
+                _tokens[key] = unescape(found.group(1))
+                return _tokens[key]
     raise OverleafError("Overleaf's page no longer provides a write token; nothing was changed there")
+
+
+_T = TypeVar("_T")
+
+
+async def _write(read: _Reader, project: str, send: Callable[[str], Awaitable[_T]]) -> _T:
+    """Make a write, *send*, with the token Overleaf wants on it. When Overleaf answers 403 to
+    a token read earlier, as it does once the session the token came with is gone, the token
+    is read from the page again, which says so when the cookie no longer signs in, and the
+    write is made once more."""
+    key = _token_key(read)
+    held = key in _tokens
+    try:
+        return await send(await _write_token(read, project))
+    except _Forbidden:
+        if not held:
+            raise
+        _tokens.pop(key, None)
+        return await send(await _write_token(read, project))
 
 
 async def post_reply(link: str, cookie: tuple[str, str], thread: str, content: str, *, timeout: float = 30) -> None:
@@ -312,8 +357,8 @@ async def post_reply(link: str, cookie: tuple[str, str], thread: str, content: s
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        await read.post(f"/project/{project}/thread/{thread}/messages", await _write_token(read, project),
-                        {"content": content})
+        await _write(read, project, lambda token: read.post(
+            f"/project/{project}/thread/{thread}/messages", token, {"content": content}))
 
 
 async def edit_message(link: str, cookie: tuple[str, str], thread: str, message: str, content: str, *,
@@ -322,8 +367,8 @@ async def edit_message(link: str, cookie: tuple[str, str], thread: str, message:
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        await read.post(f"/project/{project}/thread/{thread}/messages/{message}/edit",
-                        await _write_token(read, project), {"content": content})
+        await _write(read, project, lambda token: read.post(
+            f"/project/{project}/thread/{thread}/messages/{message}/edit", token, {"content": content}))
 
 
 async def delete_message(link: str, cookie: tuple[str, str], thread: str, message: str, *, timeout: float = 30) -> None:
@@ -332,8 +377,8 @@ async def delete_message(link: str, cookie: tuple[str, str], thread: str, messag
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        await read.delete(f"/project/{project}/thread/{thread}/own-messages/{message}",
-                          await _write_token(read, project))
+        await _write(read, project, lambda token: read.delete(
+            f"/project/{project}/thread/{thread}/own-messages/{message}", token))
 
 
 async def delete_thread(link: str, cookie: tuple[str, str], thread: str, *, timeout: float = 30) -> None:
@@ -349,7 +394,7 @@ async def delete_thread(link: str, cookie: tuple[str, str], thread: str, *, time
                     if str(((comment or {}).get("op") or {}).get("t")) == thread), None)
         if doc is None:
             raise OverleafError("Overleaf has not attached this thread to any file, so nothing was changed there")
-        await read.delete(f"/project/{project}/doc/{doc}/thread/{thread}", await _write_token(read, project))
+        await _write(read, project, lambda token: read.delete(f"/project/{project}/doc/{doc}/thread/{thread}", token))
 
 
 async def open_thread(link: str, cookie: tuple[str, str], thread: str, content: str, *, timeout: float = 30) -> None:
@@ -362,8 +407,8 @@ async def open_thread(link: str, cookie: tuple[str, str], thread: str, content: 
         threads = await read.get(f"/project/{project}/threads")
         if isinstance(threads, dict) and thread in threads:
             return
-        await read.post(f"/project/{project}/thread/{thread}/messages", await _write_token(read, project),
-                        {"content": content})
+        await _write(read, project, lambda token: read.post(
+            f"/project/{project}/thread/{thread}/messages", token, {"content": content}))
 
 
 async def download_file(link: str, cookie: tuple[str, str], file_id: str, *, timeout: float = 120) -> bytes:
@@ -389,24 +434,29 @@ async def upload_file(link: str, cookie: tuple[str, str], folder_id: str, name: 
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        token = await _write_token(read, project)
-        form = aiohttp.FormData()
-        form.add_field("relativePath", "null")
-        form.add_field("name", name)
-        form.add_field("type", "application/octet-stream")
-        form.add_field("qqfile", data, filename=name, content_type="application/octet-stream")
-        try:
-            async with session.post(f"{server}/project/{project}/upload?folder_id={folder_id}", data=form,
-                                    headers={"X-Csrf-Token": token, "Origin": server}, allow_redirects=False) as response:
-                if response.status in (301, 302, 303, 307, 308, 401):
-                    raise SignedOut("Overleaf did not accept the cookie; paste a new one")
-                answer = await response.json(content_type=None) if response.status < 300 else {}
-                if response.status >= 300 or not answer.get("success"):
-                    raise OverleafError(f"Overleaf refused the upload of {name} ({response.status}); nothing was changed there")
-                return answer
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-            raise OverleafError(f"could not reach Overleaf, so {name} may or may not have arrived: "
-                                f"{error or 'no answer'}") from error
+
+        async def send(token: str) -> dict[str, Any]:
+            form = aiohttp.FormData()
+            form.add_field("relativePath", "null")
+            form.add_field("name", name)
+            form.add_field("type", "application/octet-stream")
+            form.add_field("qqfile", data, filename=name, content_type="application/octet-stream")
+            try:
+                async with session.post(f"{server}/project/{project}/upload?folder_id={folder_id}", data=form,
+                                        headers={"X-Csrf-Token": token, "Origin": server},
+                                        allow_redirects=False) as response:
+                    if response.status in (301, 302, 303, 307, 308, 401):
+                        raise SignedOut("Overleaf did not accept the cookie; paste a new one")
+                    answer = await response.json(content_type=None) if response.status < 300 else {}
+                    if response.status >= 300 or not answer.get("success"):
+                        raise _refused(response.status, f"Overleaf refused the upload of {name} ({response.status}); "
+                                                        "nothing was changed there")
+                    return answer
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                raise OverleafError(f"could not reach Overleaf, so {name} may or may not have arrived: "
+                                    f"{error or 'no answer'}") from error
+
+        return await _write(read, project, send)
 
 
 async def create_folder(link: str, cookie: tuple[str, str], parent_id: str, name: str, *,
@@ -415,20 +465,25 @@ async def create_folder(link: str, cookie: tuple[str, str], parent_id: str, name
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        token = await _write_token(read, project)
-        headers = {"X-Csrf-Token": token, "Origin": server, "Content-Type": "application/json"}
-        try:
-            async with session.post(f"{server}/project/{project}/folder", json={"name": name, "parent_folder_id": parent_id},
-                                    headers=headers, allow_redirects=False) as response:
-                if response.status in (301, 302, 303, 307, 308, 401):
-                    raise SignedOut("Overleaf did not accept the cookie; paste a new one")
-                answer = await response.json(content_type=None) if response.status < 300 else {}
-                if response.status >= 300 or not answer.get("_id"):
-                    raise OverleafError(f"Overleaf refused the folder {name} ({response.status}); nothing was changed there")
-                return str(answer["_id"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-            raise OverleafError(f"could not reach Overleaf, so the folder {name} may or may not exist: "
-                                f"{error or 'no answer'}") from error
+
+        async def send(token: str) -> str:
+            headers = {"X-Csrf-Token": token, "Origin": server, "Content-Type": "application/json"}
+            try:
+                async with session.post(f"{server}/project/{project}/folder",
+                                        json={"name": name, "parent_folder_id": parent_id},
+                                        headers=headers, allow_redirects=False) as response:
+                    if response.status in (301, 302, 303, 307, 308, 401):
+                        raise SignedOut("Overleaf did not accept the cookie; paste a new one")
+                    answer = await response.json(content_type=None) if response.status < 300 else {}
+                    if response.status >= 300 or not answer.get("_id"):
+                        raise _refused(response.status, f"Overleaf refused the folder {name} ({response.status}); "
+                                                        "nothing was changed there")
+                    return str(answer["_id"])
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                raise OverleafError(f"could not reach Overleaf, so the folder {name} may or may not exist: "
+                                    f"{error or 'no answer'}") from error
+
+        return await _write(read, project, send)
 
 
 async def delete_entity(link: str, cookie: tuple[str, str], kind: str, entity_id: str, *, timeout: float = 30) -> None:
@@ -437,16 +492,22 @@ async def delete_entity(link: str, cookie: tuple[str, str], kind: str, entity_id
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        token = await _write_token(read, project)
-        try:
-            async with session.delete(f"{server}/project/{project}/{kind}/{entity_id}",
-                                      headers={"X-Csrf-Token": token, "Origin": server}, allow_redirects=False) as response:
-                if response.status in (301, 302, 303, 307, 308, 401):
-                    raise SignedOut("Overleaf did not accept the cookie; paste a new one")
-                if response.status >= 300:
-                    raise OverleafError(f"Overleaf refused to delete it ({response.status}); nothing was changed there")
-        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-            raise OverleafError(f"could not reach Overleaf, so it may or may not be deleted: {error or 'no answer'}") from error
+
+        async def send(token: str) -> None:
+            try:
+                async with session.delete(f"{server}/project/{project}/{kind}/{entity_id}",
+                                          headers={"X-Csrf-Token": token, "Origin": server},
+                                          allow_redirects=False) as response:
+                    if response.status in (301, 302, 303, 307, 308, 401):
+                        raise SignedOut("Overleaf did not accept the cookie; paste a new one")
+                    if response.status >= 300:
+                        raise _refused(response.status, f"Overleaf refused to delete it ({response.status}); "
+                                                        "nothing was changed there")
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                raise OverleafError(f"could not reach Overleaf, so it may or may not be deleted: "
+                                    f"{error or 'no answer'}") from error
+
+        await _write(read, project, send)
 
 
 def new_thread_id() -> str:
@@ -469,8 +530,8 @@ async def accept_changes(link: str, cookie: tuple[str, str], doc: str, changes: 
     server, project = project_of(link)
     async with _session(server, cookie, timeout) as session:
         read = _Reader(session, server)
-        await read.post(f"/project/{project}/doc/{doc}/changes/accept", await _write_token(read, project),
-                        {"change_ids": changes})
+        await _write(read, project, lambda token: read.post(
+            f"/project/{project}/doc/{doc}/changes/accept", token, {"change_ids": changes}))
 
 
 async def set_resolved(link: str, cookie: tuple[str, str], threads: list[str], resolved: bool, *,
@@ -488,12 +549,11 @@ async def set_resolved(link: str, cookie: tuple[str, str], threads: list[str], r
         for doc in docs:
             for comment in ((doc.get("ranges") or {}).get("comments") or []) if isinstance(doc, dict) else []:
                 doc_of.setdefault(str(((comment or {}).get("op") or {}).get("t")), str(doc.get("id") or doc.get("_id")))
-        token = await _write_token(read, project)
         for thread in threads:
             if thread not in doc_of:
                 raise OverleafError("Overleaf has not attached this thread to any file, so nothing was changed there")
-            await read.post(f"/project/{project}/doc/{doc_of[thread]}/thread/{thread}/{'resolve' if resolved else 'reopen'}",
-                            token, {})
+            path = f"/project/{project}/doc/{doc_of[thread]}/thread/{thread}/{'resolve' if resolved else 'reopen'}"
+            await _write(read, project, lambda token, path=path: read.post(path, token, {}))
             yield thread
 
 

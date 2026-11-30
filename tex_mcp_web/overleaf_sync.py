@@ -22,6 +22,7 @@ file deleted on one side waits for the reviewer's choice, by hand and live alike
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -30,6 +31,7 @@ import os
 import stat
 import tempfile
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Collection, Protocol
 
@@ -934,6 +936,10 @@ class Uploads:
         # before (None for a file it did not hold): the answer stands for the file until the
         # tree, joined again after the change, names something else.
         self._sent: dict[str, tuple[dict[str, str], str | None]] = {}
+        # The folders made on Overleaf from here, by path, with their ids: each stands until
+        # the tree, joined again after the change, names it. The next file for a new folder
+        # comes before that, and Overleaf refuses to make a folder it already has.
+        self._made: dict[str, str] = {}
 
     # ----- Records and files -----
 
@@ -1055,12 +1061,14 @@ class Uploads:
         A text file uploaded becomes a document there."""
         link, cookie = self._access()
         folders = self._tree()[1]
+        self._made = {made: key for made, key in self._made.items() if made not in folders}
+        folders.update(self._made)
         parent = ""
         folder, _, name = path.rpartition("/")
         for part in [part for part in folder.split("/") if part]:
             inner = f"{parent}/{part}".lstrip("/")
             if inner not in folders:
-                folders[inner] = await overleaf.create_folder(link, cookie, folders[parent], part)
+                self._made[inner] = folders[inner] = await overleaf.create_folder(link, cookie, folders[parent], part)
             parent = inner
         data = self._file(path).read_bytes()
         answer = await overleaf.upload_file(link, cookie, folders[folder], name, data)
@@ -1167,6 +1175,8 @@ class HandSync(_Records):
         self._new: list[str] = []
         self._gone_there: list[str] = []
         self._turn = asyncio.Lock()
+        # "get" or "send" while one is under way, which the page shows on its button.
+        self._moving: str | None = None
         self.docs: dict[str, Doc] = {}
         self.resolved_threads: set[str] = set()
         self._theirs: dict[str, tuple[str, int, list[dict]]] = {}   # Overleaf's text, version, comments
@@ -1188,14 +1198,16 @@ class HandSync(_Records):
         return sorted(views, key=lambda view: view["path"])
 
     def state(self) -> dict:
-        """The files Get and Send would move, and those waiting for the reviewer."""
+        """The files Get and Send would move, and those waiting for the reviewer. While a Get
+        or a Send is under way, moving names it."""
         def paths(*kinds: str) -> list[str]:
             found = [doc.path for doc in self.docs.values() if doc.status in kinds]
             uploads = self.uploads.paths(*kinds) if self.uploads is not None else []
             return sorted(found + uploads + (self._new if "send" in kinds else []))
-        return {"read": self.read_once, "get": paths("get", "both"), "send": paths("send"),
-                "choose": paths("differs", "held", "stopped"), "gone": paths("gone"),
-                "dropped": sorted(paths("dropped") + self._gone_there)}
+        now = {"read": self.read_once, "get": paths("get", "both"), "send": paths("send"),
+               "choose": paths("differs", "held", "stopped"), "gone": paths("gone"),
+               "dropped": sorted(paths("dropped") + self._gone_there)}
+        return {**now, "moving": self._moving} if self._moving else now
 
     def owns(self, path: str) -> bool:
         return any(doc.path == path for doc in self.docs.values())
@@ -1211,10 +1223,23 @@ class HandSync(_Records):
         """A read, a Get or a Send is under way."""
         return self._turn.locked()
 
+    @contextlib.asynccontextmanager
+    async def _move(self, what: str) -> AsyncIterator[None]:
+        """A Get or a Send, one at a time. Every page hears that it began and that it ended,
+        so none offers another while it runs."""
+        async with self._turn:
+            self._moving = what
+            self._changed()
+            try:
+                yield
+            finally:
+                self._moving = None
+                self._changed()
+
     async def get(self) -> dict:
         """Write Overleaf's edits into the files: its text where only Overleaf changed a file,
         and both sides' edits where each changed other places."""
-        async with self._turn:
+        async with self._move("get"):
             await self._read_all()
             for doc in [doc for doc in self.docs.values() if doc.status in ("get", "both")]:
                 theirs, version, _ = self._theirs[doc.doc_id]
@@ -1239,7 +1264,7 @@ class HandSync(_Records):
     async def send(self, path: str | None = None) -> dict:
         """Make the files' edits on Overleaf, each file that changed only here, or with *path*
         that one file, sent though it deletes every word of an open comment."""
-        async with self._turn:
+        async with self._move("send"):
             session = await self._session()
             tracked = await self._tracked()
             await self._read_all()
