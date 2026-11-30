@@ -6,6 +6,7 @@
 [![license](https://img.shields.io/github/license/MiiKiyoshi/tex-mcp-web)](LICENSE)
 [![release](https://img.shields.io/github/v/release/MiiKiyoshi/tex-mcp-web)](https://github.com/MiiKiyoshi/tex-mcp-web/releases/latest)
 [![python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/MiiKiyoshi/tex-mcp-web/main/pyproject.toml)](pyproject.toml)
+[![glama](https://glama.ai/mcp/servers/MiiKiyoshi/tex-mcp-web/badges/score.svg)](https://glama.ai/mcp/servers/MiiKiyoshi/tex-mcp-web)
 
 **Comment on your paper's PDF, and the coding agent that did the research fixes the LaTeX.**
 
