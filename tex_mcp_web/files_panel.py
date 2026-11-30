@@ -25,7 +25,9 @@ named in the paper's settings, and it is not deleted.
 from __future__ import annotations
 
 import mimetypes
+import os
 import shutil
+import tempfile
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -229,9 +231,12 @@ class FilesPanel:
                     if target.exists() and (not replace or target.is_dir()):
                         raise web.HTTPConflict(text=f"already exists: {self._relative(target)}")
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    temp = target.with_name(f".{target.name}.upload")
+                    # A new file of its own beside the target: a name known beforehand could be
+                    # a link someone left there, and the upload would be written through it.
+                    handle, staged = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".upload")
+                    temp = Path(staged)
                     try:
-                        with temp.open("wb") as out:
+                        with os.fdopen(handle, "wb") as out:
                             while chunk := await part.read_chunk(1 << 16):
                                 total += len(chunk)
                                 if total > MAX_UPLOAD:
@@ -294,7 +299,10 @@ class FilesPanel:
             what = (f"{self.config().main} is the main file" if main == PurePosixPath(".")
                     else f"{self._relative(path)} holds {self.config().main}, the main file")
             raise web.HTTPConflict(text=f"{what} the paper is built from, so it is not deleted")
-        trash = self.trash / time.strftime("%Y%m%d-%H%M%S")
+        # A folder of its own for each delete, named by the time: two deletes of one name in
+        # the same second must not land on each other, or the first would be lost.
+        self.trash.mkdir(parents=True, exist_ok=True)
+        trash = Path(tempfile.mkdtemp(dir=self.trash, prefix=time.strftime("%Y%m%d-%H%M%S-")))
         kept = trash / self._relative(path)
         kept.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(kept))

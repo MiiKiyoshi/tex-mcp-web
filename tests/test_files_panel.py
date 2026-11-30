@@ -199,6 +199,31 @@ async def test_an_upload_that_fails_halfway_keeps_what_it_saved_and_says_so(file
     assert {"type": "files_changed"} in files.told
 
 
+async def test_an_upload_writes_nothing_through_a_link_left_where_it_stages_its_file(files):
+    """An upload is first written to a new file of its own beside its target. A link left in
+    the folder under the name such a file used to take, pointing out of the paper, is not
+    written through, and the uploaded file arrives."""
+    client, paper = files.client, files.paper
+    symlink(paper / ".a.tex.upload", paper.parent / "secret.txt")
+    answer = await client.post("/files/upload", data=upload("", ("a.tex", b"uploaded")))
+    assert answer.status == 200 and (paper / "a.tex").read_bytes() == b"uploaded"
+    assert (paper.parent / "secret.txt").read_text(encoding="utf-8") == "no"
+    assert (paper / ".a.tex.upload").is_symlink()
+
+
+async def test_two_deletes_of_one_name_in_the_same_second_both_stay_in_the_trash(files, monkeypatch):
+    """A file deleted, made again and deleted again within one second is in the trash twice,
+    each delete in a folder of its own."""
+    client, paper = files.client, files.paper
+    monkeypatch.setattr(files_panel.time, "strftime", lambda *args: "20260101-000000")
+    (paper / "note.tex").write_text("first", encoding="utf-8")
+    first = (await (await client.post("/files/delete", json={"path": "note.tex"})).json())["trash"]
+    (paper / "note.tex").write_text("second", encoding="utf-8")
+    second = (await (await client.post("/files/delete", json={"path": "note.tex"})).json())["trash"]
+    assert first != second
+    assert [(paper / kept).read_text(encoding="utf-8") for kept in (first, second)] == ["first", "second"]
+
+
 @pytest.mark.parametrize("way", ["overleaf_hand", "overleaf_sync"])
 async def test_a_folder_synced_with_overleaf_by_hand_or_live_keeps_its_names(files, way):
     """While the files sync with Overleaf by hand or live, the list says that rename and move are
