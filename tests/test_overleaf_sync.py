@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from tex_mcp_web import overleaf, overleaf_sync
 from tex_mcp_web import overleaf_ot as ot
 from tex_mcp_web.config import load_config
+from tex_mcp_web.overleaf_live import LivePresence
 from tex_mcp_web.server import TexMcpWebServer
 
 PROJECT_ID = "0123456789abcdef01234567"
@@ -39,6 +40,13 @@ class FakeOverleaf:
 
     def __init__(self) -> None:
         self.cookie = "s%3Agood"
+        # The token the editor's page gives and every write must carry, how often the page was
+        # opened, and whether it sends the reader to sign in.
+        self.token = "token-1"
+        self.page_loads = 0
+        self.signed_out = False
+        # Set to an event, an upload waits for it: a Send that takes a while.
+        self.hold_uploads: asyncio.Event | None = None
         self.docs = {
             "d-main": {"name": "main.tex", "text": MAIN, "version": 40, "history": {}, "comments": [],
                        "kind": "sharejs-text-ot", "folder": ""},
@@ -79,7 +87,14 @@ class FakeOverleaf:
         return web.json_response(self.threads)
 
     async def _editor_page(self, request: web.Request) -> web.Response:
-        return web.Response(text='<html><head><meta name="ol-csrfToken" content="token-1"></head></html>',
+        """The editor's page, which Overleaf opens for an account fifteen times a minute and
+        then answers 429."""
+        if self.signed_out:
+            raise web.HTTPFound("/login")
+        self.page_loads += 1
+        if self.page_loads > 15:
+            raise web.HTTPTooManyRequests()
+        return web.Response(text=f'<html><head><meta name="ol-csrfToken" content="{self.token}"></head></html>',
                             content_type="text/html")
 
     async def _file(self, request: web.Request) -> web.Response:
@@ -89,8 +104,10 @@ class FakeOverleaf:
         return web.Response(body=found["data"], content_type="application/octet-stream")
 
     async def _upload(self, request: web.Request) -> web.Response:
-        if request.headers.get("X-Csrf-Token") != "token-1":
+        if request.headers.get("X-Csrf-Token") != self.token:
             raise web.HTTPForbidden(text="invalid csrf token")
+        if self.hold_uploads is not None:
+            await self.hold_uploads.wait()
         folder = next(path for path, key in self.folders.items() if key == request.query["folder_id"])
         form = await request.post()
         path = f"{folder}/{form['name']}".lstrip("/")
@@ -106,7 +123,7 @@ class FakeOverleaf:
                                   "hash": overleaf_sync.blob_sha(self.uploads[path]["data"])})
 
     async def _delete(self, request: web.Request) -> web.Response:
-        if request.headers.get("X-Csrf-Token") != "token-1":
+        if request.headers.get("X-Csrf-Token") != self.token:
             raise web.HTTPForbidden(text="invalid csrf token")
         kind, entity = request.match_info["kind"], request.match_info["entity"]
         if kind == "doc":
@@ -118,20 +135,24 @@ class FakeOverleaf:
         return web.Response(status=204)
 
     async def _folder(self, request: web.Request) -> web.Response:
-        if request.headers.get("X-Csrf-Token") != "token-1":
+        if request.headers.get("X-Csrf-Token") != self.token:
             raise web.HTTPForbidden(text="invalid csrf token")
         body = await request.json()
         parent = next(path for path, key in self.folders.items() if key == body["parent_folder_id"])
         path = f"{parent}/{body['name']}".lstrip("/")
+        if path in self.folders:      # Overleaf refuses to make a folder it already has
+            raise web.HTTPBadRequest(text="file already exists")
         self.folders[path] = f"f{len(self.folders)}"
-        return web.json_response({"_id": self.folders[path], "name": body["name"], "docs": [], "fileRefs": [], "folders": []})
+        made = {"_id": self.folders[path], "name": body["name"], "docs": [], "fileRefs": [], "folders": []}
+        await self.broadcast("reciveNewFolder", body["parent_folder_id"], made)
+        return web.json_response(made)
 
     def replace(self, path: str, data: bytes) -> None:
         """A file uploaded on Overleaf: a new id, as Overleaf gives a replaced file."""
         self.uploads[path] = {"id": f"u-{len(self.applied) + len(self.uploads) + 7}-{len(data)}", "data": data}
 
     async def _post_message(self, request: web.Request) -> web.Response:
-        if request.headers.get("X-Csrf-Token") != "token-1":
+        if request.headers.get("X-Csrf-Token") != self.token:
             raise web.HTTPForbidden(text="invalid csrf token")
         body = await request.json()
         thread = self.threads.setdefault(request.match_info["thread"], {"messages": []})
@@ -1457,6 +1478,226 @@ async def test_by_hand_send_adds_new_files_of_the_paper_and_leaves_others(paper,
         now = await (await opened.client.post("/overleaf/files/read")).json()
         assert now == {"read": True, "get": [], "send": [], "choose": [], "gone": [], "dropped": []}
         assert not any("main.pdf" in path or "main.aux" in path for path in fake.uploads)
+    finally:
+        await opened.close()
+
+
+async def test_by_hand_send_leaves_the_compiled_pdf_of_a_main_file_in_a_subfolder(paper, overleaf_site) -> None:
+    """A build leaves its PDF at the top of the paper's folder, named after the main file,
+    also when the main file is in a subfolder. Send counts neither that PDF nor its SyncTeX
+    record as a new file, while a figure beside them goes."""
+    fake, link = overleaf_site
+    review = Review(paper, fake, link, sync=False)
+    review.main = "tex/body.tex"
+    opened = await review.open()
+    try:
+        await hand_ready(opened)
+        (paper / "body.pdf").write_bytes(b"%PDF compiled")
+        (paper / "body.synctex.gz").write_bytes(b"synctex")
+        (paper / "fig" / "more.pdf").write_bytes(b"%PDF a figure")
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == ["fig/more.pdf"]
+    finally:
+        await opened.close()
+
+
+async def test_by_hand_send_leaves_what_a_build_left_though_the_project_holds_its_kind(paper, overleaf_site) -> None:
+    """A project that keeps a .bbl or a .log of its own does not make this build's .bbl and
+    .log new files of the paper: Send counts none of what a build leaves behind. A kind the
+    settings name in overleaf_add goes, since they ask for it."""
+    fake, link = overleaf_site
+    fake.uploads["refs.bbl"] = {"id": "u-bbl", "data": b"kept on Overleaf"}
+    fake.uploads["notes.log"] = {"id": "u-log", "data": b"kept on Overleaf"}
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        await opened.client.post("/overleaf/files/get")
+        for name in ("main.aux", "main.log", "main.bbl", "main.blg", "main.fls", "main.fdb_latexmk", "main.synctex.gz"):
+            (paper / name).write_bytes(b"left by a build")
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == []
+        config = paper / ".tex-mcp-web.yaml"
+        config.write_text(config.read_text(encoding="utf-8") + "overleaf_add: ['*.bbl']\n", encoding="utf-8")
+        await opened.server.apply_config()
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == ["main.bbl"]
+    finally:
+        await opened.close()
+
+
+async def test_by_hand_send_of_many_new_files_opens_overleafs_page_once(paper, overleaf_site) -> None:
+    """Send uploads twenty new files into a folder made for them with the write token read once.
+    Overleaf opens its editor's page for an account fifteen times a minute, so a Send that read
+    the token from the page for each file stopped after some of them."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        (paper / "tables").mkdir()
+        names = [f"tables/t{number:02}.tex" for number in range(1, 21)]
+        for name in names:
+            (paper / name).write_text(f"% {name}\n", encoding="utf-8", newline="")
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == names
+        answer = await opened.client.post("/overleaf/files/send")
+        assert answer.status == 200 and (await answer.json())["send"] == []
+        assert sorted(doc["name"] for doc in fake.docs.values() if doc["folder"] == "tables") == [
+            name.split("/")[1] for name in names]
+        assert fake.page_loads == 1
+        await wait_for(lambda: names[-1] in opened.server.overleaf_live.editor()[1].values(), timeout=10)
+    finally:
+        await opened.close()
+
+
+async def test_files_changed_on_overleaf_are_read_again_without_trouble(paper, overleaf_site, monkeypatch) -> None:
+    """A file added on Overleaf, as a Send's own upload is, has the session join the project
+    again to read its files. Nothing went wrong: the page is told of no trouble, and the session
+    is back without the wait a lost connection takes before it is tried again."""
+    monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (30,))
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        live = opened.server.overleaf_live
+        told, changed = [], live._changed
+
+        def tell() -> None:
+            told.append((live.status, live.message))
+            changed()
+
+        monkeypatch.setattr(live, "_changed", tell)
+        joined = fake.connections
+        for _ in range(3):
+            fake.replace("fig/plot.png", b"\x89PNG again " + bytes([fake.connections]))
+            await fake.broadcast("reciveNewFile", "f2", {})
+            await wait_for(lambda: fake.connections > joined and live.status == "live", timeout=5)
+            joined = fake.connections
+        assert {status for status, _ in told} <= {"connecting", "live"}
+        assert not any(message for _, message in told)
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["get"] == ["fig/plot.png"]
+    finally:
+        await opened.close()
+
+
+async def test_a_new_folder_is_made_once_though_the_session_has_not_read_it_yet(tmp_path, monkeypatch) -> None:
+    """The second file for a folder just made on Overleaf goes into that folder, though the
+    session has not joined the project again and its tree does not name the folder yet.
+    Overleaf refuses to make a folder it already has. Once the tree names it, the tree's id stands."""
+    tree: dict[str, str] = {"": "root"}
+    made, uploaded = [], []
+
+    async def create_folder(link, cookie, parent, name):
+        made.append((parent, name))
+        return f"made-{name}"
+
+    async def upload_file(link, cookie, folder, name, data):
+        uploaded.append((folder, name))
+        return {"success": True, "entity_type": "doc", "entity_id": name}
+
+    monkeypatch.setattr(overleaf, "create_folder", create_folder)
+    monkeypatch.setattr(overleaf, "upload_file", upload_file)
+    for name in ("a.tex", "b.tex", "c.tex"):
+        (tmp_path / "new" / "tables").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "new" / "tables" / name).write_text("x\n", encoding="utf-8")
+    uploads = overleaf_sync.Uploads(tmp_path, lambda: ({}, dict(tree)), lambda: "http://overleaf.test/project/p",
+                                    lambda: ("overleaf_session2", "s"))
+    await uploads.add("new/tables/a.tex")
+    await uploads.add("new/tables/b.tex")
+    assert made == [("root", "new"), ("made-new", "tables")]
+    tree.update({"new": "read-new", "new/tables": "read-tables"})
+    await uploads.add("new/tables/c.tex")
+    assert made == [("root", "new"), ("made-new", "tables")]
+    assert uploaded == [("made-tables", "a.tex"), ("made-tables", "b.tex"), ("read-tables", "c.tex")]
+
+
+async def test_a_write_reads_its_token_again_when_overleaf_no_longer_knows_it(overleaf_site) -> None:
+    """Writes share the token read from the editor's page. When Overleaf answers 403 to it, the
+    page is read again and the write made once more, and a page that sends the reader to sign
+    in says the cookie is no longer good."""
+    fake, link = overleaf_site
+    cookie = overleaf.parse_cookie(fake.cookie)
+    await overleaf.post_reply(link, cookie, "t-new", "First.")
+    await overleaf.post_reply(link, cookie, "t-new", "Second.")
+    assert fake.page_loads == 1
+    fake.token = "token-2"
+    await overleaf.post_reply(link, cookie, "t-new", "Third.")
+    assert fake.page_loads == 2
+    assert [message["content"] for message in fake.threads["t-new"]["messages"]] == ["First.", "Second.", "Third."]
+    fake.token, fake.signed_out = "token-3", True
+    with pytest.raises(overleaf.SignedOut):
+        await overleaf.post_reply(link, cookie, "t-new", "Fourth.")
+    assert len(fake.threads["t-new"]["messages"]) == 3
+
+
+async def test_by_hand_get_and_send_say_why_overleaf_refused(paper, overleaf_site, monkeypatch) -> None:
+    """A Send, a Get or a choice that Overleaf refuses answers with what Overleaf said, and with
+    the cookie when that is what it turned away, not with a bare server error."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        (paper / "tex" / "intro.tex").write_text("New.\n", encoding="utf-8", newline="")
+
+        async def refuse(*args, **kwargs):
+            raise overleaf.OverleafError("Overleaf refused the upload of intro.tex (500); nothing was changed there")
+
+        async def turn_away(*args, **kwargs):
+            raise overleaf.SignedOut("Overleaf did not accept the cookie; paste a new one")
+
+        monkeypatch.setattr(overleaf, "upload_file", refuse)
+        answer = await opened.client.post("/overleaf/files/send")
+        assert answer.status == 502
+        assert (await answer.json())["error"] == "Overleaf refused the upload of intro.tex (500); nothing was changed there"
+        assert "moving" not in opened.server.overleaf_hand.state()
+        monkeypatch.setattr(overleaf, "upload_file", turn_away)
+        answer = await opened.client.post("/overleaf/files/send")
+        assert answer.status == 401 and "paste a new one" in (await answer.json())["error"]
+        monkeypatch.setattr(opened.server.overleaf_hand, "decide", refuse)
+        answer = await opened.client.post("/overleaf/sync", json={"path": "tex/intro.tex", "choice": "restore"})
+        assert answer.status == 502 and "refused the upload" in (await answer.json())["error"]
+    finally:
+        await opened.close()
+
+
+async def test_by_hand_says_a_send_is_under_way_until_it_ends(paper, overleaf_site, monkeypatch) -> None:
+    """While a Send runs, where the folder stands says so, to the page that asked and to every
+    other page open, so none offers Send again. Once it ends, nothing is under way."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        (paper / "tex" / "intro.tex").write_text("New.\n", encoding="utf-8", newline="")
+        await opened.client.post("/overleaf/files/read")
+        upload, started, go_on = overleaf.upload_file, asyncio.Event(), asyncio.Event()
+
+        async def slowly(*args, **kwargs):
+            started.set()
+            await go_on.wait()
+            return await upload(*args, **kwargs)
+
+        monkeypatch.setattr(overleaf, "upload_file", slowly)
+        sending = asyncio.ensure_future(opened.client.post("/overleaf/files/send"))
+        await asyncio.wait_for(started.wait(), 8)
+        assert opened.server.overleaf_hand.state()["moving"] == "send"
+        assert opened.server.overleaf_live.snapshot()["by_hand"]["moving"] == "send"
+        heard = []
+
+        async def hear():
+            async for message in opened.page:
+                data = json.loads(message.data)
+                if data.get("type") == "overleaf_live" and data.get("by_hand"):
+                    heard.append(data["by_hand"].get("moving"))
+                    if heard[-1] is None and "send" in heard:
+                        return
+
+        hearing = asyncio.ensure_future(hear())
+        await wait_for(lambda: "send" in heard)
+        go_on.set()
+        now = await (await sending).json()
+        assert "moving" not in now and now["send"] == []
+        await asyncio.wait_for(hearing, 8)
+        assert heard[-1] is None
     finally:
         await opened.close()
 

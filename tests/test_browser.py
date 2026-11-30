@@ -6602,6 +6602,36 @@ def test_a_folder_without_git_gets_and_sends_by_hand_from_the_top_bar(tmp_path: 
         wait_until(lambda: hidden("#git-push-btn") and "is in sync with Overleaf" in text("#overleaf-git-state"), timeout=15)
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#overleaf-sync-comments-btn").disabled') is False, timeout=15)
+        # A Send that takes a while: its button waits and says Sending, however often the top
+        # bar is drawn again meanwhile, so it cannot be pressed a second time.
+        (tmp_path / "tex" / "intro.tex").write_text("New.\n", encoding="utf-8")
+        click("#settings-btn")
+        wait_until(lambda: not hidden("#git-push-btn") and text("#git-push-btn") == "Send1", timeout=15)
+        browser.execute_script('document.querySelector("#settings-dialog").close()')
+        fake.hold_uploads = asyncio.Event()
+        browser.execute_script("""
+          const button = document.querySelector("#git-push-btn");
+          window.sendButton = { drawn: 0, offered: 0 };
+          new MutationObserver((records) => {
+            window.sendButton.drawn += records.filter((record) => record.attributeName === "title").length;
+            if (!button.disabled && !button.hidden) window.sendButton.offered += 1;
+          }).observe(button, { attributes: true });
+        """)
+        click("#git-push-btn")
+        # Drawn when pressed, and again when the server says a Send is under way.
+        wait_until(lambda: browser.execute_script("return window.sendButton.drawn") >= 2, timeout=15)
+        waiting = browser.execute_script("""
+          const button = document.querySelector("#git-push-btn");
+          return [button.disabled, button.textContent, button.classList.contains("busy"),
+                  document.querySelector("#git-pull-btn").disabled, window.sendButton.offered];
+        """)
+        assert waiting == [True, "Sending1", True, True, 0]
+        click("#git-push-btn")
+        loop.call_soon_threadsafe(fake.hold_uploads.set)
+        wait_until(lambda: hidden("#git-push-btn") and "is in sync with Overleaf" in text("#overleaf-git-state"), timeout=15)
+        assert [doc["name"] for doc in fake.docs.values()].count("intro.tex") == 1
+        assert browser.execute_script("return window.sendButton.offered") == 0
+        assert not browser.execute_script('return document.querySelector("#git-push-btn").classList.contains("busy")')
         # Disconnected, the top bar offers Connect Overleaf again, without a reload.
         assert hidden("#overleaf-live-btn")
         click("#settings-btn")

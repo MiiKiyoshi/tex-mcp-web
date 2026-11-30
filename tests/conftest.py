@@ -1,6 +1,6 @@
 import pytest
 
-from tex_mcp_web import config
+from tex_mcp_web import config, overleaf
 from tex_mcp_web.shared.update import Update
 from tex_mcp_web.tool import TOOL
 
@@ -28,6 +28,13 @@ def no_user_translation(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_write_token_kept(monkeypatch):
+    """No write token read from one test's Overleaf is sent to the next one's, which may
+    answer on the same port."""
+    monkeypatch.setattr(overleaf, "_tokens", {})
+
+
+@pytest.fixture(autouse=True)
 def no_plugin_monitor(tmp_path, monkeypatch):
     """No plugin monitor runs for a test's session, whatever runs for the one running the
     tests. A server a test starts as its own process reads XDG_CACHE_HOME instead."""
@@ -47,6 +54,7 @@ def short_server_waits(monkeypatch):
     monkeypatch.setattr(TexMcpWebServer, "OVERLEAF_TRACKED_SETTLE", 0.01)
     # A connection the fake drops is made again at once.
     monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (0.05,))
+    monkeypatch.setattr(LivePresence, "REJOIN_PAUSE", 0.05)
     # What a test writes to the store or the folder itself is seen at once.
     monkeypatch.setattr(TexMcpWebServer, "COMMENT_STORE_POLL", 0.05)
     monkeypatch.setattr(overleaf_sync, "DISK_POLL", 0.05)

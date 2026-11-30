@@ -32,6 +32,10 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     gitTrouble: "",
     // Where a folder brought together with Overleaf by Get and Send stands, or null.
     files: null,
+    // What this page asked for and has no answer to yet: pull or push in a git clone, get or
+    // send in a folder synced by hand, where the server also says what is under way, as
+    // files.moving, to every page.
+    moving: null,
     overleafGitRead: 0,
     overleafGitTimer: null,
     overleafGitStateTimer: null,
@@ -68,7 +72,9 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     const counts = [now.get.length, now.send.length];
     $("#overleaf-git").hidden = false;
     $("#overleaf-git-way").textContent = OVERLEAF_BY_HAND;
-    $("#overleaf-git-state").textContent = !now.read ? "Reading Overleaf's files…"
+    $("#overleaf-git-state").textContent = now.moving === "send" ? "Sending to Overleaf…"
+      : now.moving === "get" ? "Getting Overleaf's edits…"
+      : !now.read ? "Reading Overleaf's files…"
       : counts[0] && counts[1] ? `Overleaf has new edits to ${fileCount(counts[0])}, and this folder has new edits to ${fileCount(counts[1])}. Comments sync after you press Get and Send.`
       : counts[0] ? `Overleaf has new edits to ${fileCount(counts[0])}. Comments sync after you press Get in the top bar.`
       : counts[1] ? `This folder has new edits to ${fileCount(counts[1])}. Comments sync after you press Send in the top bar.`
@@ -110,19 +116,31 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
 
   overleaf.changed(relinked);
 
+  // While files move, both buttons wait and the one that moves them says so, whatever else
+  // draws them again meanwhile: a Send that looked idle was pressed again and again.
+  // The project and the git remote the folder is linked to. An answer that comes back after
+  // either changed, as when the project was disconnected meanwhile, is about a link that is
+  // gone and is not shown: it put git pull back in the top bar of a disconnected paper.
+  const link = () => `${overleaf.project() ?? ""} ${overleaf.remote() ?? ""}`;
+
   function renderGitButtons() {
     const pull = $("#git-pull-btn");
     const push = $("#git-push-btn");
     const byHand = state.files;
+    const moving = byHand?.moving ?? state.moving;
+    const pulling = moving === "get" || moving === "pull";
+    const pushing = moving === "send" || moving === "push";
     for (const button of [pull, push]) {
       button.querySelector(".by-hand-mark").hidden = !byHand;
-      button.querySelector(".wide-label").textContent = byHand ? (button === pull ? "Get" : "Send")
+      button.querySelector(".wide-label").textContent = byHand
+        ? (button === pull ? (pulling ? "Getting" : "Get") : (pushing ? "Sending" : "Send"))
         : (button === pull ? "git pull" : "commit & push");
+      button.classList.toggle("busy", button === pull ? pulling : pushing);
     }
     if (byHand) {
-      pull.hidden = !byHand.get.length;
-      push.hidden = !byHand.send.length;
-      pull.disabled = push.disabled = false;
+      pull.hidden = !byHand.get.length && !pulling;
+      push.hidden = !byHand.send.length && !pushing;
+      pull.disabled = push.disabled = Boolean(moving);
       pull.querySelector(".git-count").textContent = byHand.get.length ? String(byHand.get.length) : "";
       push.querySelector(".git-count").textContent = byHand.send.length ? String(byHand.send.length) : "";
       pull.title = `Get Overleaf's edits to ${fileCount(byHand.get.length)}: ${byHand.get.join(", ")}`;
@@ -132,10 +150,10 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     const now = state.git;
     // The commits git push sends: those Overleaf lacks, and one more of the edits not committed.
     const sending = (now?.ahead ?? 0) + (now?.uncommitted.length ? 1 : 0);
-    pull.hidden = !now?.behind;
+    pull.hidden = !now?.behind && !pulling;
     // With the files kept the same, Push takes Overleaf's commits in first by itself.
-    push.hidden = !sending || (Boolean(now?.behind) && !overleaf.fullSync());
-    pull.disabled = push.disabled = false;
+    push.hidden = (!sending || (Boolean(now?.behind) && !overleaf.fullSync())) && !pushing;
+    pull.disabled = push.disabled = Boolean(moving);
     if (!now) return;
     pull.querySelector(".git-count").textContent = now.behind ? String(now.behind) : "";
     push.querySelector(".git-count").textContent = sending ? String(sending) : "";
@@ -185,15 +203,27 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
   // A pull or push that does not go through says why in Settings.
   async function overleafGitAction(action, commit) {
     if (state.files) return overleafFilesAction({ fetch: "read", pull: "get", push: "send" }[action]);
+    const linked = link();
     for (const id of ["#git-pull-btn", "#git-push-btn", "#overleaf-sync-comments-btn"]) $(id).disabled = true;
     if (action !== "fetch") {
       $("#overleaf-git-state").textContent = action === "pull" ? "Running git pull from Overleaf…"
         : commit ? "Committing, then running git push to Overleaf…" : "Running git push to Overleaf…";
+      state.moving = action;
+      renderGitButtons();
     }
     state.overleafGitRead = Date.now();
-    const response = await fetch(`/overleaf/git/${action}`, commit
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(commit) }
-      : { method: "POST" });
+    let response;
+    try {
+      response = await fetch(`/overleaf/git/${action}`, commit
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(commit) }
+        : { method: "POST" });
+    } finally {
+      // Answered or not, the pull or push is over, and the buttons can be pressed again. A
+      // reading of the branch that ends meanwhile leaves them waiting.
+      if (action !== "fetch") state.moving = null;
+      if (!response) renderGitButtons();
+    }
+    if (link() !== linked) return renderGitButtons();
     if (response.ok) {
       renderOverleafGit(await response.json());
       if (action !== "fetch" && $("#settings-dialog").open) {
@@ -222,10 +252,26 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     const sending = state.files?.send ?? [];
     if (action === "send" && !confirm(`Send the edits to ${fileCount(sending.length)} (${sending.join(", ")}) to Overleaf, `
       + "for everyone in the project?")) return;
+    const linked = link();
     for (const id of ["#git-pull-btn", "#git-push-btn", "#overleaf-sync-comments-btn"]) $(id).disabled = true;
-    if (action !== "read") $("#overleaf-git-state").textContent = action === "get" ? "Getting Overleaf's edits…" : "Sending to Overleaf…";
+    if (action !== "read") {
+      $("#overleaf-git-state").textContent = action === "get" ? "Getting Overleaf's edits…" : "Sending to Overleaf…";
+      // Shown at once, and held through a standing read before the press that arrives after
+      // it. The server says the same until it is done, on every page that is open.
+      state.moving = action;
+      renderGitButtons();
+    }
     state.overleafGitRead = Date.now();
-    const response = await fetch(`/overleaf/files/${action}`, { method: "POST" });
+    let response;
+    try {
+      response = await fetch(`/overleaf/files/${action}`, { method: "POST" });
+    } finally {
+      // Over, answered or not. What the server says next stands, and a request that did not
+      // reach it leaves the buttons to be pressed again.
+      if (action !== "read") state.moving = null;
+      if (!response) renderGitButtons();
+    }
+    if (link() !== linked) return renderGitButtons();
     if (response.ok) {
       renderOverleafFiles(await response.json());
       if (action !== "read" && $("#settings-dialog").open) {

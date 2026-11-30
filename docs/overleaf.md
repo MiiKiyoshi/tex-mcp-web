@@ -265,6 +265,8 @@ after more than a minute.
   of one file, it keeps both.
 - **Send** asks you to confirm, then makes the files' edits on Overleaf as small edits, for
   everyone in the project, and reads each file back.
+- While a Get or a Send runs, its button reads **Getting** or **Sending**, and neither button
+  can be pressed until it ends.
 - A file both sides changed in the same place, or one that differs with nothing to show which
   side changed it, waits for you to choose, and so does an edit that would delete every word
   of an open comment. Comments sync once nothing is left to get or send.

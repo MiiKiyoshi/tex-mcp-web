@@ -22,6 +22,14 @@ _AUX_EXTENSIONS = {
 _COMPOUND_AUX_EXTENSIONS = (".synctex.gz",)
 
 
+def is_build_leftover(path: str | Path) -> bool:
+    """Whether *path* is what a build leaves behind, by its kind: an .aux, a .log, a .bbl and
+    the like. A PDF is not one by its kind, since a figure is a PDF too. The paper's own PDF is
+    named by where the build writes it."""
+    path_obj = Path(path)
+    return (path_obj.suffix in _AUX_EXTENSIONS - {".pdf"}) or path_obj.name.endswith(_COMPOUND_AUX_EXTENSIONS)
+
+
 def matches_patterns(path: str | Path, watch_dir: Path, patterns: list[str]) -> bool:
     """Return whether *path* matches a basename or project-relative glob."""
     path_obj = Path(path)
