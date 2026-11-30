@@ -3263,8 +3263,9 @@ class TexMcpWebServer:
 
     def _translation_help(self, language: str | None) -> list[str]:
         """What the translation pane says while translation is not set up: with no language,
-        what translation is; with a language, that no command is set. Then how to set it up,
-        by asking the agent or by hand."""
+        what translation is; with a language, that no command is set, or that none of the
+        models the user's file lists is chosen. Then how to set it up, by asking the agent or
+        by hand."""
         from .config import user_config_file
 
         paper = self.config.config_path or ".tex-mcp-web.yaml"
@@ -3275,6 +3276,14 @@ class TexMcpWebServer:
                     "Each paragraph is translated once and kept.",
                     "Ask your agent: set up translation to <your language>",
                     f"By hand: set translation.language in {paper}. Set translation.command there, {command}"]
+        try:
+            listed = bool(translation_models()[0])
+        except ValueError:
+            listed = False
+        if listed:
+            # The user's file lists models and none is chosen yet: the list is in the pane's head.
+            return ["No model is chosen, so nothing translates the source yet.",
+                    "Choose one in the list above."]
         return ["translation.command is not set, so nothing translates the source yet.",
                 f"Ask your agent: set up translation to {language}",
                 f"By hand: set translation.command in {paper}, {command}"]

@@ -108,6 +108,9 @@ choose the program that translates, so you choose the model and the cost.
   settings, `guideline` and `references`.
 - **Keyboard.** Every step works without the mouse, and the page's source editor has Vim keys.
   [Comment keys](docs/reviewing.md#comment-keys) lists them.
+- **Files.** The folder button at the left of the top bar lists the paper's sources and figures.
+  You upload, rename and delete them there, and a deleted file stays in a trash for seven days.
+  [Files](docs/reviewing.md#files) describes it.
 - **Tablet and phone.** The page works by touch.
   [Opening the page from another device](docs/reviewing.md#opening-the-page-from-another-device)
   also covers an agent that runs on a server.

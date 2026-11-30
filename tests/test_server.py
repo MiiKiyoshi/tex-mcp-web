@@ -3805,6 +3805,18 @@ async def test_the_pane_lists_the_users_models_by_name_and_the_one_in_use(client
 
 
 @pytest.mark.asyncio
+async def test_the_pane_says_to_choose_a_model_when_the_users_file_lists_some_and_none_is_chosen(client):
+    """With a language set, models listed in the user's own file and none of them chosen, the
+    pane says that no model is chosen and points at its list, not at a command to write."""
+    tc, server = client
+    server.config.translation_language = "Korean"
+    _user_file(_USER_MODELS.replace("  model: mid               # the name of the entry in use\n", ""))
+    unset = await (await tc.get("/translations?file=paper.tex")).json()
+    assert unset["status"] == "no-command"
+    assert unset["help"] == ["No model is chosen, so nothing translates the source yet.", "Choose one in the list above."]
+
+
+@pytest.mark.asyncio
 async def test_choosing_a_model_sends_its_name_alone_and_changes_only_that_value_in_the_users_file(client):
     """POST /translation/model with a name the user's file lists sets translation.model there,
     every other byte of the file as it was, the comment after the value and the file's line
