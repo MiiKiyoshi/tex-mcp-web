@@ -155,8 +155,18 @@ button {
 .topbar .more-menu button:disabled { opacity: 0.45; cursor: default; }
 /* The ⋯ menu offers Settings only on a phone, where the top bar has no room for its button. */
 .more-menu #settings-menu-btn { display: none; }
-/* The translation's setting lays out as the others do, its heading and choices in the form's column. */
-#translation-place { display: contents; }
+/* The translation's setting and the picture of the panes lay out as the others do, each heading
+   and what it sets in the form's column. */
+#translation-place, #layout-place { display: contents; }
+/* The picture of the panes in Settings (page/arrangement.js): a box for each pane, moved by a
+   drag or by the arrow keys, and a dashed box where a dragged one would go. */
+.arrange { position: relative; width: 320px; height: 150px; margin: 0.3rem 0 0.4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); touch-action: none; }
+.arrange-box { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); color: var(--fg); font-size: var(--text-fine); text-align: center; cursor: grab; user-select: none; }
+.arrange-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
+.arrange-box.dragging { z-index: 3; cursor: grabbing; opacity: 0.85; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
+.arrange-box.target { z-index: 1; border: 2px dashed var(--accent); background: transparent; }
+.arrange-hint { margin: 0 0 0.4rem; color: var(--fg-dim); font-size: var(--text-fine); }
+#arrange-reset-btn { margin-left: 0.3rem; font-size: var(--text-fine); }
 .overleaf-direct { display: flex; flex-direction: column; gap: 0.4rem; }
 .overleaf-direct[hidden], #settings-dialog [hidden] { display: none; }
 #overleaf-connect { padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
@@ -393,6 +403,14 @@ button {
     box-shadow: 4px 0 14px rgba(0, 0, 0, 0.18);
   }
 }
+/* The panes as the reader arranged them (page/arrangement.js), on a wide screen in landscape.
+   Each pane is a cell of the layout's own grid, which the script writes, and the workspace only
+   holds them. Grips drawn as the workspace's own part the columns and the stacked panes, and
+   those between columns do the work of the comment panel's left edge. */
+.layout.arranged #workspace { display: contents; }
+.layout.arranged #files-panel { grid-area: files; border-right: 0; }
+.layout.arranged #sidebar { grid-area: comments; border-left: 0; }
+.layout.arranged #sidebar-width-grip { display: none; }
 #files-panel.drop-here { outline: 2px dashed var(--accent); outline-offset: -4px; }
 #files-btn.active { background: var(--accent-soft); }
 /* The tree: a chevron before each folder, an outline icon for each kind of file, sizes on the

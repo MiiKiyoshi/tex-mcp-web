@@ -8,12 +8,22 @@
 // The view tabs choose the view, and the browser keeps it, with whether the translation's pane
 // shows and the room each grip shares out, for next time. Which view a place of the paper is
 // shown in is places.js's to choose.
+//
+// On a wide screen in landscape, where the Files panel is a column of its own, the reader can
+// arrange the panes in Settings instead (arrangement.js). Until a box there is moved, and after
+// Reset, the page keeps the layout above. Once one is moved, a wide screen in landscape lays the
+// panes out as arranged, Files and Comments among them, and any other screen keeps the layout
+// above. Settings shows the picture on a wide screen in landscape, and the four places of the
+// translation in Split, once a language is set, wherever the layout above is in force.
+//
 // createWorkspace takes source's init() and resize() and pdf's zoomMode() and refit(zoomMode). It
 // gives attach(), restore(), view(), show(view), apply(refit), shows(pane), translationShown()
-// and showTranslation(on), of the translation's pane, and split(), how the panel's grips hold a
-// split stacked above the panel.
+// and showTranslation(on), of the translation's pane, offerTranslation(on), whether Settings
+// offers places for the translation, as it does once a language is set, and split(), how the
+// panel's grips hold a split stacked above the panel.
 
 import { $, $$ } from "../shared/dom.js";
+import { createArrangement } from "./arrangement.js";
 
 const WORKSPACE_PANES = { preview: "#pdf-pane", source: "#source-pane", translation: "#translation-pane" };
 const WORKSPACE_GRIPS = { split: "#split-grip", tgrip: "#translation-grip" };
@@ -55,7 +65,20 @@ export function createWorkspace({ source, pdf }) {
   // is held (attachWorkspaceLayout).
   const state = { view: "pdf", translation: translationKept(), split: null };
   const stackedWorkspace = matchMedia("(max-width: 950px)");
-  const workspaceLayout = { place: "preview", split: 0.5, shares: {}, tree: "preview" };
+  // The screens the Files panel is a column on, as style.css has them.
+  const wideScreen = matchMedia("(width > 950px) and (orientation: landscape)");
+  // shown is the set of panes the arrangement lays out, and null while the layout above is in
+  // force. offered is whether a translation language is set.
+  const workspaceLayout = { place: "preview", split: 0.5, shares: {}, tree: "preview", shown: null, offered: false };
+  const arrangement = createArrangement({
+    place: () => workspaceLayout.place,
+    changed: (done) => {
+      applyLayout(false);
+      if (!done) return;
+      renderPicture();
+      requestAnimationFrame(refitWorkspace);
+    },
+  });
 
   function layoutTree() {
     const translated = state.translation;
@@ -128,7 +151,34 @@ export function createWorkspace({ source, pdf }) {
   }
 
   function layoutShows(pane) {
+    if (workspaceLayout.shown) return workspaceLayout.shown.has(pane);
     return layoutPanes(workspaceLayout.tree).includes(pane);
+  }
+
+  // The panes the arrangement lays out: those the view shows, the translation's while it shows,
+  // and Files and Comments while they are open.
+  function shownPanes() {
+    const layout = $(".layout");
+    const shown = new Set();
+    if (state.view !== "source") shown.add("preview");
+    if (state.view !== "pdf") shown.add("source");
+    if (state.translation) shown.add("translation");
+    if (layout.classList.contains("files-open")) shown.add("files");
+    if (!layout.classList.contains("sidebar-collapsed")) shown.add("comments");
+    return shown;
+  }
+
+  // The picture of the panes in Settings, with the Translation box once a language is set.
+  function renderPicture() {
+    const drawn = new Set(["files", "preview", "source", "comments"]);
+    if (workspaceLayout.offered) drawn.add("translation");
+    arrangement.render($("#layout-arrange"), drawn);
+    $("#arrange-reset-btn").disabled = !arrangement.kept();
+  }
+
+  function showLayoutSettings() {
+    $("#layout-place").hidden = !wideScreen.matches;
+    $("#translation-place").hidden = !workspaceLayout.offered || workspaceLayout.shown !== null;
   }
 
   function refitWorkspace() {
@@ -138,6 +188,20 @@ export function createWorkspace({ source, pdf }) {
   }
 
   function applyLayout(refit = true) {
+    if (wideScreen.matches && arrangement.kept()) {
+      const shown = shownPanes();
+      workspaceLayout.shown = shown;
+      arrangement.apply(shown);
+      for (const [name, selector] of Object.entries(WORKSPACE_PANES)) $(selector).classList.toggle("off", !shown.has(name));
+      for (const selector of Object.values(WORKSPACE_GRIPS)) $(selector).classList.add("off");
+      showLayoutSettings();
+      source.resize();
+      if (refit) requestAnimationFrame(refitWorkspace);
+      return;
+    }
+    workspaceLayout.shown = null;
+    arrangement.clear();
+    showLayoutSettings();
     const tree = stackedWorkspace.matches ? stackLayout(layoutTree()) : layoutTree();
     workspaceLayout.tree = tree;
     const grid = layoutGrid(tree);
@@ -256,6 +320,7 @@ export function createWorkspace({ source, pdf }) {
         workspaceLayout.place = button.dataset.placeChoice;
         keepLayout();
         applyLayout();
+        renderPicture();
         if (layoutShows("source")) source.init().catch((error) => console.error(error));
       });
     }
@@ -265,7 +330,25 @@ export function createWorkspace({ source, pdf }) {
       });
     }
     stackedWorkspace.addEventListener("change", () => applyLayout());
+    // Crossing into or out of a wide screen in landscape lays the panes out anew only for a kept
+    // arrangement. Settings shows the picture on such a screen either way.
+    wideScreen.addEventListener("change", () => {
+      if (arrangement.kept()) applyLayout();
+      else showLayoutSettings();
+    });
+    // The Files panel and the comment panel open and close by the layout's classes, and the
+    // arrangement follows them.
+    const layout = $(".layout");
+    const opened = () => `${layout.classList.contains("files-open")} ${layout.classList.contains("sidebar-collapsed")}`;
+    let wasOpened = opened();
+    new MutationObserver(() => {
+      if (opened() === wasOpened) return;
+      wasOpened = opened();
+      if (workspaceLayout.shown) applyLayout();
+    }).observe(layout, { attributes: true, attributeFilter: ["class"] });
+    $("#arrange-reset-btn").addEventListener("click", () => arrangement.reset());
     applyLayout();
+    renderPicture();
   }
 
   async function restore() {
@@ -279,6 +362,12 @@ export function createWorkspace({ source, pdf }) {
     applyLayout();
   }
 
+  function offerTranslation(on) {
+    workspaceLayout.offered = on;
+    showLayoutSettings();
+    renderPicture();
+  }
+
   return {
     attach: attachWorkspaceLayout,
     restore,
@@ -288,6 +377,7 @@ export function createWorkspace({ source, pdf }) {
     shows: layoutShows,
     translationShown: () => state.translation,
     showTranslation,
+    offerTranslation,
     split: () => state.split,
   };
 }

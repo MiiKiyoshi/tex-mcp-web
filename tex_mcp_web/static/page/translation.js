@@ -4,8 +4,9 @@
 // and recompiling cost nothing except for changed paragraphs. The file is the one chosen
 // in the panel, else the editor's file (Source/Split), else the file SyncTeX places most on
 // the current page. The ⋯ menu's item opens the panel with or without a configured
-// language; without one the item has no check mark, the panel translates nothing, and the
-// Settings choice stays hidden. The language is undefined until the paper is read.
+// language; without one the item has no check mark, the panel translates nothing, and
+// Settings offers no place for the translation. The language is undefined until the paper is
+// read.
 //
 // A paragraph whose translation has a line for each source line shows each beside its line's
 // number; any other shows as one block beside the paragraph's lines. Retranslate sends every
@@ -14,8 +15,8 @@
 // lists models, the head chooses among them by name, and the server looks the command up there.
 //
 // createTranslation takes wait, the milliseconds before it asks again for paragraphs still being
-// translated; workspace's view(), apply(), translationShown() and showTranslation(on), of the
-// layout the pane is in, which holds whether it shows; source (file(), started(), cursorRow()
+// translated; workspace's view(), apply(), translationShown(), showTranslation(on) and
+// offerTranslation(on), of the layout the pane is in, which holds whether it shows; source (file(), started(), cursorRow()
 // and ace()) and pdf (loaded(), currentPage()), which it follows; showInSource(file,
 // line), which shows a paragraph's lines in the Source (places.js); digest(), the PDF's digest;
 // failed(), whether the last build failed; and showProblems(). It gives attach(),
@@ -45,7 +46,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     translation.file = null;
     $("#translation-btn").textContent = language ? `Translation: ${language}` : "Translation…";
     $("#translation-btn").setAttribute("role", language ? "menuitemcheckbox" : "menuitem");
-    $("#translation-place").hidden = !language;
+    workspace.offerTranslation(Boolean(language));
     $("#translation-language").textContent = language || "Translation";
     showTranslation();
   }

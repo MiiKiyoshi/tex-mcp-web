@@ -2776,6 +2776,419 @@ def test_on_a_narrow_or_upright_screen_the_files_lie_over_the_workspace_and_go_o
         shared.stop()
 
 
+def paper_with_files_and_a_language(tmp_path: Path) -> SharedProjectServer:
+    """The paper of paper_with_files with a translation language set, and nothing to translate
+    with."""
+    paper_with_files(tmp_path)
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(config_path.read_text(encoding="utf-8") + "translation:\n  language: Korean\n",
+                           encoding="utf-8")
+    return SharedProjectServer(load_config(config_path))
+
+
+# The picture of the panes in Settings as the reader sees it: its boxes column by column from
+# the left, each column's from the top, the box the keys are on, and whether the picture and the
+# four places of the translation show.
+PICTURE = '''const boxes = [...document.querySelectorAll("#layout-arrange .arrange-box")].map((box) => {
+  const r = box.getBoundingClientRect();
+  return {pane: box.dataset.pane, left: Math.round(r.left), top: Math.round(r.top)};
+}).sort((a, b) => a.left - b.left || a.top - b.top);
+const columns = [];
+for (const box of boxes) {
+  const column = columns.find((other) => other.left === box.left);
+  if (column) column.panes.push(box.pane);
+  else columns.push({left: box.left, panes: [box.pane]});
+}
+return {columns: columns.map((column) => column.panes), focus: document.activeElement.dataset.pane ?? null,
+  picture: document.querySelector("#layout-arrange").getClientRects().length > 0,
+  places: document.querySelector("[data-place-choice]").getClientRects().length > 0};'''
+# The panes on the page as [left, top, width, height], those that show, by name.
+PANES = '''const out = {};
+for (const [name, selector] of [["files", "#files-panel"], ["preview", "#pdf-pane"], ["source", "#source-pane"],
+                                ["translation", "#translation-pane"], ["comments", "#sidebar"]]) {
+  const r = document.querySelector(selector).getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) out[name] = [r.left, r.top, r.width, r.height].map(Math.round);
+}
+return out;'''
+# What an arrangement writes on the page: the layout's class and grid, the grips it adds, and
+# the grid areas on the panes, which the page's own layout leaves to its stylesheet.
+TRACES = '''const layout = document.querySelector(".layout");
+return {arranged: layout.classList.contains("arranged"),
+  grid: [layout.style.gridTemplateColumns, layout.style.gridTemplateRows, layout.style.gridTemplateAreas],
+  grips: document.querySelectorAll(".arranged-grip").length,
+  areas: [...document.querySelectorAll("#files-panel, #sidebar, #workspace > *")].map((pane) => pane.style.gridArea)};'''
+NO_TRACES = {"arranged": False, "grid": ["", "", ""], "grips": 0, "areas": [""] * 7}
+
+
+def open_settings(browser) -> None:
+    browser.execute_script('document.querySelector("#settings-btn").click()')
+    wait_until(lambda: browser.execute_script('return document.querySelector("#settings-dialog").open'))
+
+
+def show_split(browser) -> None:
+    browser.execute_script('document.querySelector("[data-view=split]").click()')
+    wait_until(lambda: "source" in browser.execute_script(PANES))
+
+
+def press_on_box(browser, pane: str, *keys: str) -> None:
+    """The keys pressed on the picture's box of *pane*, focused first. A box takes the focus
+    only once Settings shows the picture, which a window just widened shows a frame later."""
+    wait_until(lambda: browser.execute_script('''const box = document.querySelector(
+        `#layout-arrange [data-pane="${arguments[0]}"]`);
+      box.focus();
+      return document.activeElement === box;''', script_args=[pane]))
+    press(browser, *keys)
+
+
+@needs_browser
+def test_a_box_moved_in_the_layout_picture_arranges_the_panes_and_stays_after_a_reload(tmp_path: Path) -> None:
+    """On a wide screen Settings draws the panes as boxes in columns, as Split lays them out,
+    beside the four places of the translation. The Comments box dragged onto the lower half of
+    the Source box stacks the comment panel under the Source on the page, and the four places
+    leave Settings. The grip between the two shares their room by the keys, the arrangement and
+    its shares stay after a reload, and the comment panel's own button and the Files button still
+    take their panes away and bring them back. The Preview's page fits its pane once more."""
+    shared = paper_with_files_and_a_language(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        show_split(browser)
+        open_settings(browser)
+        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 4 else False)(
+            browser.execute_script(PICTURE)))
+        assert picture["columns"] == [["files"], ["preview", "translation"], ["source"], ["comments"]]
+        assert picture["picture"] is True and picture["places"] is True
+
+        boxes = browser.execute_script('''const box = (pane) => document.querySelector(
+            `#layout-arrange [data-pane="${pane}"]`).getBoundingClientRect();
+          const from = box("comments"), to = box("source");
+          return [from.x + from.width / 2, from.y + from.height / 2, to.x + to.width / 2, to.y + to.height * 0.8];''')
+        browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
+            .pointer_move(boxes[0], boxes[1]).pause(50).pointer_down().pause(50) \
+            .pointer_move(boxes[2], boxes[3], duration=300).pause(50).pointer_up().perform()
+        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 3 else False)(
+            browser.execute_script(PICTURE)))
+        assert picture["columns"] == [["files"], ["preview", "translation"], ["source", "comments"]]
+        assert picture["picture"] is True and picture["places"] is False
+        browser.execute_script('document.querySelector("#settings-dialog").close()')
+
+        panes = browser.execute_script(PANES)
+        assert set(panes) == {"preview", "source", "comments"}
+        assert panes["preview"][0] == 0 and panes["source"][0] > panes["preview"][2]
+        assert panes["comments"][0] == panes["source"][0] and panes["comments"][2] == panes["source"][2]
+        assert panes["comments"][1] > panes["source"][1] + panes["source"][3]
+        assert browser.execute_script(TRACES)["arranged"] is True
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(PANES) == panes)
+
+        # The grip between the Source and the comment panel moves up by a key.
+        browser.execute_script('document.querySelector(\'.arranged-grip[aria-orientation="horizontal"]\').dispatchEvent('
+                               'new KeyboardEvent("keydown", {key: "ArrowUp", bubbles: true, cancelable: true}))')
+        moved = wait_until(lambda: (lambda now: now if now["source"][3] < panes["source"][3] - 20 else False)(
+            browser.execute_script(PANES)))
+        assert moved["comments"][3] > panes["comments"][3] + 20
+
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(PANES) == moved)
+
+        # The comment panel's button and the Files button take their panes away and bring them back.
+        browser.execute_script('document.querySelector("#sidebar-toggle-btn").click()')
+        hidden = wait_until(lambda: (lambda now: now if "comments" not in now else False)(browser.execute_script(PANES)))
+        assert hidden["source"][3] == hidden["preview"][3]
+        browser.execute_script('document.querySelector("#sidebar-toggle-btn").click()')
+        wait_until(lambda: browser.execute_script(PANES) == moved)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        opened = browser.execute_script(PANES)
+        assert opened["files"][0] == 0 and opened["preview"][0] > opened["files"][2]
+        assert opened["comments"][0] == opened["source"][0]
+
+        needs_page_image(browser)
+        wait_until(lambda: browser.execute_script(f'''{PREVIEW_PAGE}
+          const pane = document.querySelector("#pdf-pane").getBoundingClientRect();
+          return rect !== undefined && rect.left >= pane.left - 1 && rect.right <= pane.right + 1;'''))
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_reset_gives_back_the_pages_own_layout_and_the_comment_panels_kept_width(tmp_path: Path) -> None:
+    """A box moved in the picture lays the panes out anew, and the comment panel takes a column's
+    share instead of its kept width. Reset forgets the arrangement: the page is laid out as one
+    never arranged, the comment panel as wide as it was kept, the Reset button off and the
+    picture as Split lays the panes out, and so after a reload."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('localStorage.setItem("texMcpSidebarWidth", "500")')
+        browser.refresh()
+        show_split(browser)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        own = wait_until(lambda: (lambda now: now if now["sidebar"][2] == 500 and now["files"][2] == 240 else False)(
+            browser.execute_script(LAYOUT_BOXES)))
+        own_panes = browser.execute_script(PANES)
+
+        open_settings(browser)
+        assert browser.execute_script('return document.querySelector("#arrange-reset-btn").disabled') is True
+        press_on_box(browser, "comments", ARROW_LEFT)
+        wait_until(lambda: browser.execute_script(PICTURE)["columns"] == [["files"], ["preview"], ["source", "comments"]])
+        arranged = wait_until(lambda: (lambda now: now if now["comments"][1] > now["source"][1] else False)(
+            browser.execute_script(PANES)))
+        assert arranged["comments"][2] != 500
+
+        browser.execute_script('document.querySelector("#arrange-reset-btn").click()')
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES) == own)
+        assert browser.execute_script(PANES) == own_panes
+        assert browser.execute_script(TRACES) == NO_TRACES
+        assert browser.execute_script('return [document.querySelector("#arrange-reset-btn").disabled,'
+                                      ' localStorage.getItem("texMcpArrangement")]') == [True, None]
+        assert browser.execute_script(PICTURE)["columns"] == [["files"], ["preview"], ["source"], ["comments"]]
+        browser.execute_script('document.querySelector("#settings-dialog").close()')
+
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES) == own)
+        assert browser.execute_script(TRACES) == NO_TRACES
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_narrow_or_upright_window_lays_the_page_out_as_before_and_a_wide_one_brings_the_arrangement_back(
+        tmp_path: Path) -> None:
+    """The arrangement applies only on a wide screen in landscape, where the Files panel is a
+    column. Narrowed to 900px, upright at 960px wide, or on a phone, a page with a kept
+    arrangement is laid out as one never arranged, with the Files panel over the workspace, and
+    nothing of the arrangement is left on it. Wide again, the arrangement comes back."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        show_split(browser)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+
+        # The page never arranged, narrow, upright and on a phone: the comment panel beside the
+        # workspace and Split's panes stacked, then the comment panel under the workspace and the
+        # panes side by side, then both under each other, and the Files panel over the workspace
+        # each time.
+        sizes = {(900, 700): lambda boxes, panes: boxes["sidebar"][0] == boxes["workspace"][2]
+                 and panes["source"][1] > panes["preview"][1],
+                 (960, 1000): lambda boxes, panes: boxes["sidebar"][0] == 0
+                 and panes["source"][0] > panes["preview"][0],
+                 (500, 900): lambda boxes, panes: boxes["sidebar"][0] == 0
+                 and panes["source"][1] > panes["preview"][1]}
+        own = {}
+        for (width, height), laid_out in sizes.items():
+            browser.set_window_rect(x=0, y=0, width=width, height=height)
+            own[width, height] = wait_until(lambda: (lambda now: now if laid_out(*now) else False)(
+                (browser.execute_script(LAYOUT_BOXES), browser.execute_script(PANES))))
+            boxes = own[width, height][0]
+            assert boxes["files"][:2] == boxes["workspace"][:2] and boxes["files"][2] == 240
+
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        open_settings(browser)
+        press_on_box(browser, "comments", ARROW_LEFT)
+        browser.execute_script('document.querySelector("#settings-dialog").close()')
+        arranged = wait_until(lambda: (lambda now: now if now["comments"][1] > now["source"][1] else False)(
+            browser.execute_script(PANES)))
+        traces = browser.execute_script(TRACES)
+        assert traces["arranged"] is True and traces["grips"] == 3
+
+        for (width, height), laid_out in own.items():
+            browser.set_window_rect(x=0, y=0, width=width, height=height)
+            wait_until(lambda: (browser.execute_script(LAYOUT_BOXES), browser.execute_script(PANES)) == laid_out)
+            assert browser.execute_script(TRACES) == NO_TRACES
+            browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+            wait_until(lambda: browser.execute_script(PANES) == arranged)
+            assert browser.execute_script(TRACES) == traces
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_layout_picture_is_in_settings_without_a_translation_language(tmp_path: Path) -> None:
+    """With no translation language, Settings on a wide screen still draws the panes, with no
+    Translation box among them, offers no place for the translation, and its last heading is
+    still the editor's cursor. Upright, the picture leaves Settings, and comes back in landscape."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        open_settings(browser)
+        picture = wait_until(lambda: (lambda now: now if now["columns"] else False)(browser.execute_script(PICTURE)))
+        assert picture["columns"] == [["files"], ["preview"], ["source"], ["comments"]]
+        assert picture["picture"] is True and picture["places"] is False
+        assert browser.execute_script('return [...document.querySelectorAll("#settings-form h4")]'
+                                      '.filter((h) => h.getClientRects().length).map((h) => h.textContent)') \
+            == ["Overleaf", "Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
+                "Shortcut letters on a comment's buttons", "Editor cursor position"]
+        browser.set_window_rect(x=0, y=0, width=960, height=1000)
+        wait_until(lambda: browser.execute_script(PICTURE)["picture"] is False)
+        assert browser.execute_script(TRACES) == NO_TRACES
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        wait_until(lambda: browser.execute_script(PICTURE)["picture"] is True)
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_arrow_keys_move_a_focused_box_in_the_layout_picture(tmp_path: Path) -> None:
+    """The hint under the picture says what the arrow keys do. Up and down move the focused box
+    within its stack, left and right to the bottom of the next column, or at the edge into a
+    column of its own, and the box keeps the keys. A key that cannot move the box keeps nothing,
+    and the page stays as it was."""
+    shared = paper_with_files_and_a_language(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        open_settings(browser)
+        assert "The arrow keys move a focused box between columns and up or down its stack." in \
+            browser.execute_script('return document.querySelector("#layout-hint").textContent')
+        wait_until(lambda: browser.execute_script(PICTURE)["columns"]
+                   == [["files"], ["preview", "translation"], ["source"], ["comments"]])
+
+        press_on_box(browser, "preview", ARROW_UP)
+        press_on_box(browser, "files", ARROW_LEFT)
+        assert browser.execute_script(PICTURE)["columns"] == [["files"], ["preview", "translation"], ["source"], ["comments"]]
+        assert browser.execute_script('return localStorage.getItem("texMcpArrangement")') is None
+        assert browser.execute_script(TRACES) == NO_TRACES
+
+        steps = [
+            ("translation", ARROW_UP, [["files"], ["translation", "preview"], ["source"], ["comments"]]),
+            ("translation", ARROW_DOWN, [["files"], ["preview", "translation"], ["source"], ["comments"]]),
+            ("translation", ARROW_RIGHT, [["files"], ["preview"], ["source", "translation"], ["comments"]]),
+            ("translation", ARROW_RIGHT, [["files"], ["preview"], ["source"], ["comments", "translation"]]),
+            ("translation", ARROW_RIGHT, [["files"], ["preview"], ["source"], ["comments"], ["translation"]]),
+            ("translation", ARROW_RIGHT, [["files"], ["preview"], ["source"], ["comments"], ["translation"]]),
+            ("source", ARROW_LEFT, [["files"], ["preview", "source"], ["comments"], ["translation"]]),
+            ("source", ARROW_LEFT, [["files", "source"], ["preview"], ["comments"], ["translation"]]),
+            ("source", ARROW_LEFT, [["source"], ["files"], ["preview"], ["comments"], ["translation"]]),
+        ]
+        for pane, key, columns in steps:
+            if browser.execute_script(PICTURE)["focus"] == pane:
+                press(browser, key)
+            else:
+                press_on_box(browser, pane, key)
+            assert browser.execute_script(PICTURE) == {"columns": columns, "focus": pane, "picture": True, "places": False}
+        assert browser.execute_script('return document.activeElement.getAttribute("aria-label")') == "Source, column 1 of 5"
+        assert browser.execute_script(TRACES)["arranged"] is True
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_settings_offers_the_four_places_on_a_narrow_screen_and_the_picture_on_a_wide_one(tmp_path: Path) -> None:
+    """On a wide screen Settings shows the picture, and the four places of the translation too
+    while the page keeps its own layout. Once a box is moved only the picture shows. On a narrow
+    screen only the four places show, the kept one marked, and they still place the translation
+    in the stacked Split there, in place of the Source too. Wide again, the picture alone shows
+    and the panes are arranged as before, the Source among them, so a file opened from the Files
+    panel opens beside the Preview in Split. Reset brings back the four places."""
+    shared = paper_with_files_and_a_language(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        show_split(browser)
+        browser.execute_script('document.querySelector("#translation-btn").click()')
+        wait_until(lambda: "translation" in browser.execute_script(PANES))
+        open_settings(browser)
+        wait_until(lambda: browser.execute_script(PICTURE)["columns"]
+                   == [["files"], ["preview", "translation"], ["source"], ["comments"]])
+        assert browser.execute_script(PICTURE)["places"] is True
+        press_on_box(browser, "translation", ARROW_RIGHT)
+        shown = browser.execute_script(PICTURE)
+        assert [shown["picture"], shown["places"]] == [True, False]
+        arranged = browser.execute_script(PANES)
+        assert arranged["translation"][0] == arranged["source"][0]
+
+        browser.set_window_rect(x=0, y=0, width=900, height=700)
+        wait_until(lambda: (lambda now: not now["picture"] and now["places"])(browser.execute_script(PICTURE)))
+        assert browser.execute_script(
+            'return document.querySelector("[aria-checked=true][data-place-choice]").dataset.placeChoice') == "preview"
+        stacked = wait_until(lambda: (lambda now: now if now["source"][1] > now["preview"][1] else False)(
+            browser.execute_script(PANES)))
+        assert stacked["preview"][1] < stacked["translation"][1] < stacked["source"][1]
+        browser.execute_script('document.querySelector("[data-place-choice=column]").click()')
+        stacked = wait_until(lambda: (lambda now: now if now["translation"][1] > now["source"][1] else False)(
+            browser.execute_script(PANES)))
+        assert stacked["preview"][1] < stacked["source"][1] < stacked["translation"][1]
+        browser.execute_script('document.querySelector("[data-place-choice=replace]").click()')
+        wait_until(lambda: set(browser.execute_script(PANES)) == {"preview", "translation", "comments"})
+
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        wait_until(lambda: (lambda now: now["picture"] and not now["places"])(browser.execute_script(PICTURE)))
+        wait_until(lambda: browser.execute_script(PANES) == arranged)
+        browser.execute_script('document.querySelector("#settings-dialog").close()')
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections"]\').click()')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\').click()')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").value') == "sections/intro.tex")
+        assert browser.execute_script('return document.querySelector(".layout").classList.contains("view-split")')
+        assert {"preview", "source", "translation"} <= set(browser.execute_script(PANES))
+
+        open_settings(browser)
+        browser.execute_script('document.querySelector("#arrange-reset-btn").click()')
+        shown = browser.execute_script(PICTURE)
+        assert shown["places"] is True
+        assert shown["columns"] == [["files"], ["preview"], ["source", "translation"], ["comments"]]
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 # The keys the file panel's tests press, as WebDriver names them.
 ARROW_LEFT, ARROW_UP, ARROW_RIGHT, ARROW_DOWN = "", "", "", ""
 DELETE, F2, F10 = "", "", ""

@@ -271,6 +271,16 @@ remembers each choice in this browser.
 - **Your cursor on Overleaf**, shown once the paper is connected, chooses between **Show my
   cursor** and **Hidden**, which decide whether your co-authors see your cursor. See [Working
   with Overleaf](overleaf.md#your-co-authors-on-the-page).
+- **Layout**, on a wide screen in landscape, draws the panes as boxes in columns: Files,
+  Preview, Source, Comments, and Translation once `translation.language` is set. Drag a box to
+  a column's edge to give it a column of its own, or onto the upper or lower half of another
+  box to stack it there. With a box selected by Tab, the left and right arrows move it into
+  the next column, or into a column of its own at the edge, and the up and down arrows move it
+  within its stack. Once a box is moved, the page lays its panes out that way on a wide screen
+  in landscape, in every view, and keeps its usual layout on any other screen. Drag a divider
+  between panes, or select it and press the arrow keys, to share the room. A pane that is not
+  shown, such as Files while it is closed or the Preview in Source, leaves its room to the
+  others. **Reset** brings back the usual layout.
 - **Theme** is **System** by default, which follows your system's light or dark setting. The
   other choices are **Light**, **Dark** and **Warm**, a softer paper tone for long writing
   sessions. The PDF looks as compiled in every theme.
@@ -285,7 +295,8 @@ remembers each choice in this browser.
   the cursor move as usual.
 - **Translation in Split**, shown once `translation.language` is set, places the translation
   **Under the Preview** (the default), **Under the Source**, **Beside the Source** or **In
-  place of the Source** in Split. See [Translation](#translation).
+  place of the Source** in Split. On a wide screen in landscape it shows until a box is moved
+  in **Layout**, and **Reset** brings it back. See [Translation](#translation).
 
 **Download PDF** in the ⋯ menu saves the PDF. As on Overleaf, the file is named after the
 Overleaf project, with every character other than a letter or a digit replaced by `_`. Without
@@ -313,8 +324,9 @@ under the Preview or the editor. With `translation.language` set, the item names
 as in **Translation: Korean**, and is checked while the translation is shown. Otherwise it
 reads **Translation…**, and the pane explains how to set translation up.
 
-In Split, **Translation in Split** in Settings places the translation. Drag the dividers to
-resize the panes. Each placement keeps its own sizes, and the page remembers them. The
+In Split, **Translation in Split** in Settings places the translation, and once the panes are
+arranged in **Layout**, the translation stands where its box is. Drag the dividers to resize
+the panes. Each placement keeps its own sizes, and the page remembers them. The
 paragraphs on the current PDF page are marked, and the one at the editor's cursor is
 highlighted and scrolled into view. The **A−** and **A+** buttons change the text size.
 
