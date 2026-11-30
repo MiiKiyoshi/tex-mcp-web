@@ -26,9 +26,10 @@ Linux.
 </picture>
 
 Select words in the PDF, or draw a box over a figure or a table, and write what should change.
-**Call agent**, the bell above the comment list, sends all your comments at once. The agent
-edits the source, builds the PDF again and answers each comment. For a change of wording it
-shows the old and the new text, and you apply or reject it.
+
+**Call agent**, the bell button above the comment list, sends all your comments at once. The
+agent edits the source, builds the PDF again and answers each comment. For a change of wording
+it shows the old and the new text, and you apply or reject it.
 
 The agent is the session you already work in. It wrote the code and ran the experiments, so it
 answers from that work, and nothing is copied into another tool.
@@ -65,12 +66,12 @@ program when you set one, and the package index once a day for a newer release.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overleaf-thread-dark.webp">
-  <img alt="In a co-author's thread from Overleaf, the agent has misread the request and drafted a gushing reply. After a private reply corrects it, the agent fixes the sentence, the PDF shows the change, and the draft for Overleaf shrinks to one short line, which is sent with ss. The thread is then no longer marked unanswered." src="docs/images/overleaf-thread.webp">
+  <img alt="In a co-author's thread from Overleaf, the agent has misread the request and drafted a gushing reply. After a private reply corrects it, the agent fixes the sentence, the PDF shows the change, and the draft for Overleaf shrinks to one short line, which is sent with the keys ss. The thread is then no longer marked unanswered." src="docs/images/overleaf-thread.webp">
 </picture>
 
-`do tex init` asks for the project's link, and **Connect Overleaf** on the page takes the same
-link. The page asks once for your Overleaf sign-in cookie. Your co-authors' comments then
-appear on the page. Under each comment you talk with the agent in
+`do tex init` asks for the project's link, and **Connect Overleaf**, the leaf button in the
+page's top bar, takes the same link. The page asks once for your Overleaf sign-in cookie. Your
+co-authors' comments then appear on the page. Under each comment you talk with the agent in
 private, and the agent drafts the reply. Only the reply you send appears on Overleaf.
 
 <picture>
@@ -98,12 +99,12 @@ choose the program that translates, so you choose the model and the cost.
 ## More
 
 - **Page limit.** The agent sees where the text ends and how many lines are left, so it can
-  shorten the paper to fit and check the result. [Problems](docs/reviewing.md#problems)
-  describes the list.
+  shorten the paper to fit and check the result. The **Problems** tab beside the comments
+  shows you the same, and [Problems](docs/reviewing.md#problems) describes it.
 - **Writing rules.** The agent reads your rules from a file before it edits, in every paper
-  that names the file. [Configuration](docs/configuration.md) describes `guideline` and
-  `references`.
-- **Keyboard.** Every step works without the mouse, and the editor has Vim keys.
+  whose settings name the file. [Configuration](docs/configuration.md) describes the two
+  settings, `guideline` and `references`.
+- **Keyboard.** Every step works without the mouse, and the page's source editor has Vim keys.
   [Comment keys](docs/reviewing.md#comment-keys) lists them.
 - **Tablet and phone.** The page works by touch.
   [Opening the page from another device](docs/reviewing.md#opening-the-page-from-another-device)
