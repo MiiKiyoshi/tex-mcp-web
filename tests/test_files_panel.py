@@ -316,3 +316,15 @@ def test_the_settings_read_back_a_value_set_in_them_as_it_was_given(tmp_path):
         assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"main": value}
     _set_config_keys(path, {"main": "paper.tex"})
     assert path.read_text(encoding="utf-8") == "main: paper.tex\n"
+
+
+def test_the_settings_keep_their_line_endings_when_a_value_is_set(tmp_path):
+    """Settings written on Windows end their lines with CRLF and those written elsewhere with
+    LF. Setting, adding or removing a key keeps each line's ending, and a line added ends as
+    the others do, on any system."""
+    path = tmp_path / ".tex-mcp-web.yaml"
+    for ending in ("\r\n", "\n"):
+        path.write_bytes(f"# my paper{ending}main: paper.tex{ending}port: 8800".encode("utf-8"))
+        _set_config_keys(path, {"main": "thesis.tex", "overleaf": "https://www.overleaf.com/project/0", "port": None})
+        assert path.read_bytes().decode("utf-8") == (
+            f"# my paper{ending}main: thesis.tex{ending}overleaf: https://www.overleaf.com/project/0{ending}")

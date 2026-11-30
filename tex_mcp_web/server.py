@@ -445,12 +445,15 @@ def _config_value(value: Any) -> str:
 def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
     """Set or remove top-level ``key: value`` lines of a config, leaving every other line,
     comment and order as it was. A value None removes the key; True is written ``true``. A
-    value the config would not read back as it was given is refused, and nothing is written."""
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    value the config would not read back as it was given is refused, and nothing is written.
+    The file is read and written as bytes, so its line endings stay as they were, and a line
+    added ends as the file's first line does."""
+    lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
+    ending = (lines[0][len(lines[0].rstrip("\r\n")):] if lines else "") or "\n"
     for key, value in changes.items():
         pattern = re.compile(rf"^{re.escape(key)}\s*:")
         found = [i for i, line in enumerate(lines) if pattern.match(line)]
-        text = None if value is None else f"{key}: {_config_value(value)}\n"
+        text = None if value is None else f"{key}: {_config_value(value)}{ending}"
         for i in reversed(found[1:]):
             del lines[i]
         if found:
@@ -460,7 +463,7 @@ def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
                 lines[found[0]] = text
         elif text is not None:
             if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
+                lines[-1] += ending
             lines.append(text)
     new = "".join(lines)
     read = yaml.safe_load(new) or {}     # still a config before it replaces the old one
@@ -468,7 +471,7 @@ def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
         if read.get(key) != value:
             raise ValueError(f"{key} would read back as {read.get(key)!r}, not {value!r}")
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(new, encoding="utf-8")
+    temp.write_bytes(new.encode("utf-8"))
     # The agent's processes read the config on every tool call.
     shared_file.replace(temp, path)
 
