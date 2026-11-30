@@ -472,3 +472,27 @@ def test_a_changed_command_takes_the_next_batch_of_the_job_already_running(tmp_p
     translator.use(["other-tool"])
     assert translator.command == ["other-tool"] and translator.error is None
 
+
+def test_changed_instructions_take_the_next_batch_of_the_job_already_running(tmp_path, monkeypatch):
+    """Instructions changed while a job runs go with its next batch, as a changed command
+    does, and no second job sends the same paragraphs."""
+    from tex_mcp_web import translate
+
+    monkeypatch.setattr(translate, "BATCH", 1)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, command=["tool"],
+                            language="Korean")
+    systems = []
+
+    def run(command, prompt, cwd, system):
+        systems.append(system)
+        if len(systems) == 1:
+            translator.use(["tool"], "Keep the terms in English.")
+            assert translator.start(paragraphs) is False
+        return '{"t": {"p1": ["T"]}}'
+
+    monkeypatch.setattr(translate, "run_command", run)
+    translator.translate(paragraphs)
+    assert "Keep the terms in English." not in systems[0] and "Keep the terms in English." in systems[1]
+    assert translator.missing(paragraphs) == []
+

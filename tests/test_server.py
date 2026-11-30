@@ -3759,6 +3759,12 @@ async def test_each_language_keeps_its_own_translations(client, project):
     # Another command is taken by the same translator, which keeps the paragraphs it is sending.
     other = server._translator("Japanese", ["other-tool"])
     assert other is translator and other.command == ["other-tool"]
+    # So are other instructions: one store holds the language's translations, and a job under
+    # way is not joined by a second that sends its paragraphs again.
+    server.config.translation_instructions = "Keep the terms in English."
+    reworded = server._translator("Japanese", ["other-tool"])
+    assert reworded is translator and reworded.instructions == "Keep the terms in English."
+    assert "Keep the terms in English." in reworded.system
 
 
 

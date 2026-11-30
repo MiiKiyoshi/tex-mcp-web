@@ -337,8 +337,8 @@ def command_label(command: list[str]) -> str:
 
 class Translator:
     """Translates missing paragraphs in the background, one job at a time, with *command*,
-    or with *runner* when one is given. A job reads the command for each batch it sends, so
-    a command changed by use() takes the next batch of a job already running."""
+    or with *runner* when one is given. A job reads the command and the instructions for each
+    batch it sends, so those changed by use() take the next batch of a job already running."""
 
     def __init__(self, store: TranslationStore, glossary: list[str], workdir: Path,
                  runner: Callable[[str, Path], str] | None = None, *,
@@ -350,8 +350,8 @@ class Translator:
         self.language = language
         self.instructions = instructions
         self.command = command
-        system = system_prompt(language, instructions)
-        self.runner = runner or (lambda prompt, cwd: run_command(self.command, prompt, cwd, system))
+        self.system = system_prompt(language, instructions)
+        self.runner = runner or (lambda prompt, cwd: run_command(self.command, prompt, cwd, self.system))
         self._lock = threading.Lock()
         self._pending: set[str] = set()
         # The paragraphs the reader asked to be translated again, by key, whose kept
@@ -361,9 +361,12 @@ class Translator:
         # Whether *error* is check()'s, that the command's program is missing.
         self._no_program = False
 
-    def use(self, command: list[str]) -> None:
-        """Translate with *command* from the next batch on. What the last one failed with is
-        not said of it."""
+    def use(self, command: list[str], instructions: str | None = None) -> None:
+        """Translate with *command* and *instructions* from the next batch on. What the last
+        command failed with is not said of another. Translations kept stay as they are."""
+        if instructions != self.instructions:
+            self.instructions = instructions
+            self.system = system_prompt(self.language, instructions)
         if command != self.command:
             self.command = command
             self.error, self._no_program = None, False

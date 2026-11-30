@@ -3261,14 +3261,15 @@ class TexMcpWebServer:
         return web.json_response({"model": name})
 
     def _translator(self, language: str, command: list[str]) -> Translator:
-        """The translator for the configured language and instructions, which translates with
-        *command*: another command is taken by the same translator, whose job keeps the
-        paragraphs it is sending. Its store is kept beside the comments; the reference term
+        """The translator for the configured language, which translates with *command* and the
+        configured instructions: another command or other instructions are taken by the same
+        translator, whose job keeps the paragraphs it is sending, and one store holds the
+        language's translations. The store is kept beside the comments; the reference term
         list it keeps as written is the one guide() reads, beside the configuration file."""
         instructions = self.config.translation_instructions
         current = self.translator
-        if current is not None and (current.language, current.instructions) == (language, instructions):
-            current.use(command)
+        if current is not None and current.language == language:
+            current.use(command, instructions)
         else:
             state = self.watch_dir / ".tex-mcp-web"
             config_dir = (self.config.config_path.resolve().parent
