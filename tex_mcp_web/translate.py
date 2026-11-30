@@ -1,11 +1,16 @@
 """Reading aid: source paragraphs translated once and kept by their text.
 
 The language is the one ``translation: {language: ...}`` names in the configuration, and
-the command that translates is ``translation: {command: ...}``: the command line of any LLM
-tool that reads the request on its standard input, or where ``{prompt}`` stands in its
-words, and prints the answer. A paragraph is translated only when its text has not been
+the command that translates is the one config.translation_command() finds: the command line
+of any LLM tool that reads the request on its standard input, or where ``{prompt}`` stands in
+its words, and prints the answer. A paragraph is translated only when its text has not been
 translated into that language before, so a compile after an edit sends just the paragraphs
 that changed.
+
+A paragraph goes to the command as the list of its source lines, and the answer gives a list
+of lines back. One with a line for each source line is kept line by line, with a key of the
+lines it was made for, and shows beside them. Any other answer, and a translation kept for the
+whole paragraph in one piece, shows as one block.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .shared import shared_file
 
@@ -65,6 +70,12 @@ class Paragraph:
     @property
     def key(self) -> str:
         return paragraph_key(self.text)
+
+    @property
+    def lines_key(self) -> str:
+        """The key of the text's lines: a line by line translation shows beside them only
+        while the paragraph is broken into the same lines."""
+        return paragraph_key(self.text.replace("\n", " \x00 "))
 
 
 def paragraph_key(text: str) -> str:
@@ -168,7 +179,10 @@ def split_paragraphs(text: str, file: str) -> list[Paragraph]:
 
 
 class TranslationStore:
-    """``{key: {"text": ..., "at": ...}}`` in one JSON file per language."""
+    """One JSON file per language, ``{key: entry}`` by the paragraph's key. An entry is
+    ``{"text": ..., "at": ...}``, a translation in one piece, or ``{"lines": [...],
+    "lines_key": ..., "at": ...}``, one line for each source line of the paragraph's
+    lines_key."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -178,17 +192,29 @@ class TranslationStore:
         except (OSError, ValueError):
             self._data = {}
 
-    def get(self, key: str) -> str | None:
-        entry = self._data.get(key)
-        return entry["text"] if entry else None
+    def get(self, key: str) -> dict[str, Any] | None:
+        return self._data.get(key)
 
-    def put_many(self, items: dict[str, str]) -> None:
+    def shown(self, paragraph: Paragraph) -> tuple[str | None, list[str] | None]:
+        """The paragraph's translation as one text, and its lines when it shows line by line:
+        made for the lines the paragraph has now. (None, None) while there is none."""
+        entry = self._data.get(paragraph.key)
+        if entry is None:
+            return None, None
+        if "lines" not in entry:
+            return entry["text"], None
+        lines = entry["lines"]
+        return "\n".join(lines), lines if entry["lines_key"] == paragraph.lines_key else None
+
+    def put_many(self, items: dict[str, dict[str, Any]]) -> None:
+        """Keep each entry of *items*, ``{"text": ...}`` or ``{"lines": [...], "lines_key": ...}``,
+        by its key, with the time."""
         if not items:
             return
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
-            for key, text in items.items():
-                self._data[key] = {"text": text, "at": now}
+            for key, entry in items.items():
+                self._data[key] = {**entry, "at": now}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -219,10 +245,11 @@ def build_request(paragraphs: list[Paragraph], glossary: list[str]) -> tuple[str
     return prompt, ids
 
 
-def parse_reply(reply: str, ids: list[str]) -> dict[str, str]:
-    """The ``{"t": {...}}`` object in the reply, restricted to *ids*. The object is read from
-    the reply's first ``{`` to its last ``}``, since a tool may wrap it in a code fence or
-    a line of its own."""
+def parse_reply(reply: str, ids: list[str]) -> dict[str, list[str] | str]:
+    """The ``{"t": {...}}`` object in the reply, restricted to *ids*: each a list of lines, or
+    a string where the reply gives one for the whole paragraph, and left out where it gives
+    nothing to read. The object is read from the reply's first ``{`` to its last ``}``, since
+    a tool may wrap it in a code fence or a line of its own."""
     start, end = reply.find("{"), reply.rfind("}")
     try:
         translated = json.loads(reply[start:end + 1]).get("t", {}) if 0 <= start < end else None
@@ -230,24 +257,21 @@ def parse_reply(reply: str, ids: list[str]) -> dict[str, str]:
         translated = None
     if translated is None:
         raise ValueError("no JSON object in the reply: " + (reply.strip()[:300] or "it printed nothing"))
-    found = {}
+    found: dict[str, list[str] | str] = {}
     for pid in ids:
         value = translated.get(pid)
-        text = "\n".join(str(line).strip() for line in value) if isinstance(value, list) else str(value or "").strip()
-        if text.strip():
-            found[pid] = text
+        value = [str(line).strip() for line in value] if isinstance(value, list) else str(value or "").strip()
+        if "".join(value):
+            found[pid] = value
     return found
 
 
-def fit_lines(translation: str, count: int) -> str:
-    """*translation* as exactly *count* lines, as the source has: short of lines, empty ones
-    follow; over, the last ones join the last line."""
-    lines = translation.split("\n")
-    if len(lines) < count:
-        lines += [""] * (count - len(lines))
-    elif len(lines) > count:
-        lines = lines[:count - 1] + [" ".join(line for line in lines[count - 1:] if line)]
-    return "\n".join(lines)
+def kept_entry(paragraph: Paragraph, translation: list[str] | str) -> dict[str, Any]:
+    """The store's entry for *translation* of *paragraph*: line by line when it has a line
+    for each source line, else one block."""
+    if isinstance(translation, list) and len(translation) == paragraph.text.count("\n") + 1:
+        return {"lines": translation, "lines_key": paragraph.lines_key}
+    return {"text": "\n".join(translation) if isinstance(translation, list) else translation}
 
 
 # Environment the review server inherits from the Claude Code session that started
@@ -298,71 +322,9 @@ def run_command(command: list[str], prompt: str, cwd: Path, system: str) -> str:
     return completed.stdout
 
 
-# The agents the translation pane can add a model of, each run once with nothing of its own
-# loaded: no tools, MCP servers, settings or instruction files. Codex runs from a CODEX_HOME of
-# its own that holds only the user's login, with its tools turned off and short instructions,
-# which cuts what a run sends from about 22k tokens to about 5k.
-TRANSLATION_AGENTS = ("claude", "codex")
-_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}")
-_AGENT_SYSTEM = "You translate LaTeX paper text. Print only the translation."
-_CODEX_OFF = ("shell_tool", "unified_exec", "unified_exec_tty", "multi_agent", "apps", "plugins",
-              "remote_plugin", "browser_use", "browser_use_external", "computer_use",
-              "image_generation", "view_image", "goals", "sleep_tool", "skill_search", "tool_suggest",
-              "collaboration_modes", "hooks", "in_app_browser", "in_app_chat",
-              "in_app_local_automation", "shell_snapshot", "mentions_v2",
-              "skill_mcp_dependency_install", "deferred_tool_world_state", "incremental_tools",
-              "code_mode_host", "realtime_conversation", "tool_search_always_defer_mcp_tools")
-
-
-def _codex_home() -> Path:
-    """The CODEX_HOME translation runs Codex from: the user's login linked in, and the short
-    instructions it is given in place of Codex's own."""
-    from .config import user_config_dir
-
-    home = user_config_dir() / "codex-home"
-    home.mkdir(parents=True, exist_ok=True)
-    login = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
-    link = home / "auth.json"
-    if login.is_file() and not link.exists():
-        link.symlink_to(login)
-    instructions = home / "instructions.md"
-    if not instructions.is_file():
-        instructions.write_text(_AGENT_SYSTEM + "\n", encoding="utf-8")
-    return home
-
-
-def agent_command(agent: str, model: str) -> list[str]:
-    """The command line that translates with *model* of *agent*, the program found on the
-    server's PATH or in the usual per-user folders. Raises ValueError for an unknown agent, a
-    model name that is not one, or a program that is not installed."""
-    if agent not in TRANSLATION_AGENTS:
-        raise ValueError(f"agent must be one of {', '.join(TRANSLATION_AGENTS)}")
-    if not _MODEL_NAME.fullmatch(model):
-        raise ValueError("a model name has only letters, digits and . _ : - [ ]")
-    home = Path.home()
-    program = shutil.which(agent) or next(
-        (str(path) for path in (home / ".local/bin" / agent, home / ".npm-global/bin" / agent)
-         if path.is_file() and os.access(path, os.X_OK)), None)
-    if program is None:
-        raise ValueError(f"{agent} is not installed on this machine")
-    if agent == "claude":
-        return [program, "-p", "--model", model, "--tools", "", "--strict-mcp-config",
-                "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
-                "--system-prompt", _AGENT_SYSTEM]
-    home = _codex_home()
-    disabled = [word for feature in _CODEX_OFF for word in ("--disable", feature)]
-    return ["/usr/bin/env", f"CODEX_HOME={home}", program, "exec", "-m", model,
-            "--skip-git-repo-check", "--ephemeral", "--ignore-rules", "-s", "read-only",
-            "--color", "never", "-c", "project_doc_max_bytes=0", "-c", 'model_reasoning_effort="low"',
-            "-c", f'model_instructions_file="{home / "instructions.md"}"', "-c", 'web_search="disabled"',
-            *disabled, "-"]
-
-
 def command_label(command: list[str]) -> str:
     """The command's program by its name, without its folder or Windows' ``.exe``, and the
     model it names with ``--model X``, ``--model=X`` or ``-m X``."""
-    if re.split(r"[/\\]", command[0])[-1] == "env":   # env NAME=value program ...
-        command = [word for word in command[1:] if "=" not in word or word.startswith("-")]
     name = re.split(r"[/\\]", command[0])[-1]
     name = name[:-4] if name.lower().endswith(".exe") else name
     for index, word in enumerate(command[1:], start=1):
@@ -375,7 +337,8 @@ def command_label(command: list[str]) -> str:
 
 class Translator:
     """Translates missing paragraphs in the background, one job at a time, with *command*,
-    or with *runner* when one is given."""
+    or with *runner* when one is given. A job reads the command for each batch it sends, so
+    a command changed by use() takes the next batch of a job already running."""
 
     def __init__(self, store: TranslationStore, glossary: list[str], workdir: Path,
                  runner: Callable[[str, Path], str] | None = None, *,
@@ -388,24 +351,42 @@ class Translator:
         self.instructions = instructions
         self.command = command
         system = system_prompt(language, instructions)
-        self.runner = runner or (lambda prompt, cwd: run_command(command, prompt, cwd, system))
+        self.runner = runner or (lambda prompt, cwd: run_command(self.command, prompt, cwd, system))
         self._lock = threading.Lock()
         self._pending: set[str] = set()
+        # The paragraphs the reader asked to be translated again, by key, whose kept
+        # translations show until the new ones arrive.
+        self._again: set[str] = set()
         self.error: str | None = None
         # Whether *error* is check()'s, that the command's program is missing.
         self._no_program = False
 
+    def use(self, command: list[str]) -> None:
+        """Translate with *command* from the next batch on. What the last one failed with is
+        not said of it."""
+        if command != self.command:
+            self.command = command
+            self.error, self._no_program = None, False
+
     def missing(self, paragraphs: list[Paragraph]) -> list[Paragraph]:
+        """The paragraphs to send, each text once: those with no translation kept, and those
+        asked to be translated again."""
         seen: set[str] = set()
         out = []
         for paragraph in paragraphs:
-            kept = self.store.get(paragraph.key)
-            # A translation kept from before it went line by line is translated again.
-            stale = kept is not None and kept.count("\n") != paragraph.text.count("\n")
-            if (kept is None or stale) and paragraph.key not in seen:
+            wanted = self.store.get(paragraph.key) is None or paragraph.key in self._again
+            if wanted and paragraph.key not in seen:
                 seen.add(paragraph.key)
                 out.append(paragraph)
         return out
+
+    def again(self, paragraphs: list[Paragraph]) -> int:
+        """Ask for every one of *paragraphs* to be sent once more; the next translate() or
+        start() sends them. Returns how many texts that is, each counted once."""
+        keys = {paragraph.key for paragraph in paragraphs}
+        with self._lock:
+            self._again.update(keys)
+        return len(keys)
 
     def busy(self) -> bool:
         with self._lock:
@@ -421,8 +402,10 @@ class Translator:
                 batch = todo[start:start + BATCH]
                 prompt, ids = build_request(batch, self.glossary)
                 found = parse_reply(self.runner(prompt, self.workdir), ids)
-                self.store.put_many({p.key: fit_lines(found[pid], p.text.count("\n") + 1)
-                                     for pid, p in zip(ids, batch) if pid in found})
+                kept = {p.key: kept_entry(p, found[pid]) for pid, p in zip(ids, batch) if pid in found}
+                self.store.put_many(kept)
+                with self._lock:
+                    self._again.difference_update(kept)
             self.error = None
         except Exception as exc:  # reported to the panel; the next request retries
             logger.warning("translation failed: %s", exc)

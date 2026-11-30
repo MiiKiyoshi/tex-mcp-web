@@ -216,83 +216,105 @@ def _translation(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _command(raw: Any, windows: bool = os.name == "nt") -> list[str] | None:
-    """``translation.command`` as its words: a string split the way a shell splits it, or a
-    list of the words. Empty means unset. On Windows a backslash is part of a path and not
-    an escape, so ``C:\\Tools\\llm.exe`` stays whole, and quotes around a word are taken off."""
+def _command(raw: Any, what: str = "translation.command", windows: bool = os.name == "nt") -> list[str] | None:
+    """A command line in the config, *what* by name, as its words: a string split the way a
+    shell splits it, or a list of the words. Empty means unset. On Windows a backslash is part
+    of a path and not an escape, so ``C:\\Tools\\llm.exe`` stays whole, and quotes around a word
+    are taken off."""
     if raw is None:
         return None
     if isinstance(raw, str):
         try:
             words = shlex.split(raw, posix=not windows)
         except ValueError as error:
-            raise ValueError(f"translation.command: {error}") from None
+            raise ValueError(f"{what}: {error}") from None
         if windows:
             words = [word[1:-1] if len(word) > 1 and word[0] == word[-1] and word[0] in "\"'" else word
                      for word in words]
     elif isinstance(raw, list) and all(isinstance(word, str) for word in raw):
         words = list(raw)
     else:
-        raise ValueError("translation.command must be a command line or a list of its words")
+        raise ValueError(f"{what} must be a command line or a list of its words")
     return words or None
 
 
 def user_config_file() -> Path:
-    """The reviewer's own config file, for every paper. Only ``translation: {command: ...}``
-    is read from it."""
+    """The reviewer's own config file, for every paper. Only ``translation:`` is read from it:
+    its ``command``, ``models`` and ``model``."""
     return user_config_dir() / "config.yaml"
 
 
-def translation_command(config: Config) -> list[str] | None:
-    """The command that translates: the paper's ``translation.command``, else the one in
-    the user's own config file, else None. The user's file is read on every call, so a
-    change to it applies without a restart."""
-    if config.translation_command is not None:
-        return config.translation_command
+def _name(raw: Any, what: str) -> str | None:
+    """A name in the config, *what* by name, as a string; None when unset or empty."""
+    if isinstance(raw, (dict, list)):
+        raise ValueError(f"{what} must be a name")
+    return None if raw is None else str(raw).strip() or None
+
+
+def _models(raw: Any) -> list[dict[str, Any]]:
+    """``translation.models`` as a list of {name, command}, the command as its words and each
+    name once."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("translation.models must be a list of entries, each a name and a command")
+    models: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw, start=1):
+        name = _name(entry.get("name"), f"translation.models: the name of entry {index}") if isinstance(entry, dict) else None
+        if name is None:
+            raise ValueError(f"translation.models: entry {index} has no name")
+        command = _command(entry.get("command"), f"translation.models: the command of {name}")
+        if command is None:
+            raise ValueError(f"translation.models: {name} has no command")
+        if any(model["name"] == name for model in models):
+            raise ValueError(f"translation.models: two entries are named {name}")
+        models.append({"name": name, "command": command})
+    return models
+
+
+def _user_translation() -> dict[str, Any]:
+    """``translation:`` in the user's own file as {command, models, model}: the command as its
+    words, the entries of the models list, each {name, command}, and the name of the one
+    chosen. No file sets none of them. Raises ValueError, naming the file, for one that is not
+    YAML or that holds a key not written as these are."""
     path = user_config_file()
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except FileNotFoundError:
+            data = {}
         translation = (data.get("translation") or {}) if isinstance(data, dict) else None
         if not isinstance(translation, dict):
             raise ValueError("translation must be a mapping such as {command: ...}")
-        return _command(translation.get("command"))
-    except FileNotFoundError:
-        return None
+        return {"command": _command(translation.get("command")), "models": _models(translation.get("models")),
+                "model": _name(translation.get("model"), "translation.model")}
     except (ValueError, yaml.YAMLError) as error:
         raise ValueError(f"{path}: {error}") from None
 
 
-def translation_models() -> list[dict[str, str]]:
-    """The models the translation pane offers, ``translation.models`` in the user's own
-    config file: ``[{agent: claude, model: ...}, ...]``. None there, or a broken file, is none."""
-    try:
-        data = yaml.safe_load(user_config_file().read_text(encoding="utf-8")) or {}
-        models = (data.get("translation") or {}).get("models") or []
-        return [{"agent": str(m["agent"]), "model": str(m["model"])} for m in models
-                if isinstance(m, dict) and "agent" in m and "model" in m]
-    except (OSError, ValueError, AttributeError, yaml.YAMLError):
-        return []
+def translation_models() -> tuple[list[dict[str, Any]], str | None]:
+    """The entries of ``translation.models`` in the user's own file, each {name, command}, and
+    ``translation.model`` there, the name of the one chosen, or None."""
+    user = _user_translation()
+    return user["models"], user["model"]
 
 
-def save_translation_models(models: list[dict[str, str]], command: list[str] | None = None) -> None:
-    """Write the pane's models, and with *command* the command that translates, into the
-    user's own config file, keeping whatever else it holds."""
-    path = user_config_file()
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except FileNotFoundError:
-        data = {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} is not a mapping")
-    translation = data.get("translation") if isinstance(data.get("translation"), dict) else {}
-    translation["models"] = models
-    if command is not None:
-        translation["command"] = command
-    data["translation"] = translation
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    shared_file.replace(temp, path)
+def translation_command(config: Config) -> list[str] | None:
+    """The command that translates. The paper's own ``translation.command`` comes first. Else
+    the user's own file gives it: the entry of ``translation.models`` that ``translation.model``
+    names, and with no model chosen, ``translation.command`` there. Else None. A model that
+    names no entry raises ValueError, and no other command runs in its place. The user's file
+    is read on every call, so a change to it applies without a restart."""
+    if config.translation_command is not None:
+        return config.translation_command
+    user = _user_translation()
+    if user["model"] is None:
+        return user["command"]
+    entry = next((model for model in user["models"] if model["name"] == user["model"]), None)
+    if entry is None:
+        raise ValueError(f"{user_config_file()}: translation.model is {user['model']}, "
+                         "which is not the name of an entry in translation.models")
+    return entry["command"]
 
 
 DEFAULT_CONFIG_NAME = ".tex-mcp-web.yaml"

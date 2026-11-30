@@ -50,12 +50,38 @@ overleaf: https://www.overleaf.com/project/0123456789abcdef01234567
   tools or servers of its own.
 - `instructions` adds rules for the translator, one per line.
 
-You can also set `command` for every paper in `~/.config/tex-mcp-web/config.yaml`, under the
-same `translation: {command: ...}` key. Nothing else is read from that file, and a `command`
-in the paper's own file takes precedence. In the paper's file, `instructions` and `command`
-need `language`.
+In the paper's file, `instructions` and `command` need `language`.
 
-Nothing is translated until both `language` and `command` are set. If you ask your agent to
-set up translation, it builds the command from the installed tool's own `--help`, tests it
-once, and asks you before saving it. Each paragraph is translated once for each version of its
-text and each language, and of a figure or table only the caption is translated.
+You can also set the command for every paper in your own file,
+`~/.config/tex-mcp-web/config.yaml`. Only `translation` is read from it, with three keys of its
+own:
+
+```yaml
+translation:
+  model: mid              # the entry that translates
+  models:
+    - name: mid           # the name the translation pane lists
+      command: llm-tool --model mid
+    - name: small
+      command: [llm-tool, --model, small]
+  command: llm-tool --model mid
+```
+
+- `models` lists commands by name. Each entry has a `name` and a `command`, written in either
+  form that the paper's `command` takes.
+- `model` names the entry of `models` that translates. The translation pane lists the names
+  and marks this one, and choosing another name there writes it here, leaving the rest of the
+  file as it is.
+- `command` translates while no `model` is chosen.
+
+The command that runs is the paper's own `translation.command` when its file sets one, else
+the entry that `model` names, else `command` in this file. When `model` names no entry, or an
+entry has no name or no command, nothing is translated and the translation pane says why.
+The server reads this file each time the page asks for a translation, so a change needs no
+restart.
+
+Nothing is translated until both `language` and a command are set. If you ask your agent to
+set up translation, it builds the command from the installed tool's own help, tests it once,
+and asks you before it adds it to `models`. Ask it again to add another model. Each paragraph
+is translated once for each version of its text and each language, whichever model is chosen,
+and of a figure or table only the caption is translated.

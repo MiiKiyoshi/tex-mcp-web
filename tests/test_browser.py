@@ -2797,12 +2797,16 @@ def press(browser, *keys: str) -> None:
 
 
 @needs_browser
-def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path) -> None:
+def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> None:
     """In the file panel the arrows move from row to row, right opens a folder and goes into it,
     left goes back to the folder and closes it, Enter opens a file, F2 renames and Delete
     deletes. Shift+F10 opens the row's menu with the keys in it, the arrows move through its
     items and Escape gives the keys back to the row. One row at a time is reached by Tab and
-    marked selected, and the ⋯ at the top opens its menu from the keys too."""
+    marked selected, and the ⋯ at the top opens its menu from the keys too. Delete's question
+    says how many days the trash keeps a file, as the server's list gives it."""
+    from tex_mcp_web import files_panel
+
+    monkeypatch.setattr(files_panel, "TRASH_DAYS", 3)
     shared = paper_with_files(tmp_path)
     browser = None
     state = lambda: browser.execute_script(TREE_KEYS)
@@ -2850,7 +2854,8 @@ def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path) -> None:
         press(browser, DELETE)
         wait_until(lambda: not (tmp_path / "sections" / "renamed.tex").exists())
         assert list((tmp_path / ".tex-mcp-web" / "trash").rglob("renamed.tex"))
-        assert len(browser.execute_script("return window.asked")) == 1
+        assert browser.execute_script("return window.asked") == [
+            "Delete sections/renamed.tex? It goes to .tex-mcp-web/trash in the paper, which is emptied after 3 days."]
         wait_until(lambda: state()["focus"] == "sections")
 
         # Shift+F10 opens the row's menu, with no delete for good in it.
@@ -7979,13 +7984,14 @@ def test_go_to_definition_follows_input_ref_and_cite(tmp_path: Path) -> None:
 
 @needs_browser
 def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: Path, monkeypatch) -> None:
-    """Each translated paragraph shows its source lines, the paragraph under the editor's
-    cursor is marked and brought into view, and the type size steps and is kept."""
+    """Each source line's translation shows on a line of its own beside the line's number, the
+    paragraph under the editor's cursor is marked and brought into view, Sync scrolls the
+    translation with the editor and is kept, and so is the type size."""
     import pymupdf
 
     def translated(command, prompt, cwd, system):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        return json.dumps({"t": {pid: "T " + text for pid, text in blocks.items()}})
+        return json.dumps({"t": {pid: ["T " + line for line in lines] for pid, lines in blocks.items()}})
 
     monkeypatch.setattr("tex_mcp_web.translate.run_command", translated)
     paragraphs = "\n\n".join(f"Paragraph number {n} has words\nacross two lines." for n in range(40))
@@ -8027,12 +8033,18 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         """) == ["ko", "keep-all"]
 
         labels = browser.execute_script("""
-          return [...document.querySelectorAll(".translation-line")].slice(0, 2).map((x) => x.textContent);
+          return [...document.querySelectorAll(".translation-line")].slice(0, 4).map((x) => x.textContent);
         """)
-        assert labels == ["4\u20135", "7\u20138"]
-        # A paragraph's title says what a click on it does.
-        assert browser.execute_script('return document.querySelector(".translation-para").title') == \
-            "Open paper.tex:4-5 in the editor"
+        assert labels == ["4", "5", "7", "8"]
+        assert browser.execute_script("""
+          return [...document.querySelector(".translation-para").querySelectorAll(".translation-text")]
+            .map((x) => x.textContent);
+        """) == ["T Paragraph number 0 has words", "T across two lines."]
+        # A paragraph's title, and a line's, says what a click on it does.
+        assert browser.execute_script("""
+          const item = document.querySelector(".translation-para");
+          return [item.title, item.querySelectorAll(".translation-row")[1].title];
+        """) == ["Open paper.tex:4-5 in the editor", "Open paper.tex:5 in the editor"]
         # The pane's head says what translates, in small dim type, with the whole command as its title.
         assert browser.execute_script("""
           const tool = document.querySelector("#translation-tool");
@@ -8041,9 +8053,6 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
           return [tool.textContent, tool.title, Math.abs(parseFloat(style.fontSize) - fine) < 0.05,
                   style.color === getComputedStyle(document.querySelector("#translation-page")).color];
         """) == ["llm-tool \u00b7 mid", "llm-tool --model mid", True, True]
-        assert browser.execute_script(
-            'return document.querySelector(".translation-text").textContent;'
-        ) == "T Paragraph number 0 has words\nacross two lines."
 
         def marked():
             return browser.execute_script("""
@@ -8051,8 +8060,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
               if (!item) return null;
               const body = document.querySelector("#translation-body").getBoundingClientRect();
               const box = item.getBoundingClientRect();
-              return [item.querySelector(".translation-line").textContent,
-                      box.top >= body.top && box.bottom <= body.bottom];
+              return [`${item.dataset.start}\u2013${item.dataset.end}`, box.top >= body.top && box.bottom <= body.bottom];
             """)
 
         def go_to(line):
@@ -8067,6 +8075,24 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         wait_until(lambda: marked() == ["4\u20135", True])
         go_to(6)                                                       # the blank line between
         wait_until(lambda: marked() is None)
+
+        # With Sync checked, the line at the top of the editor comes to the top of the translation.
+        top_line = """
+          const editor = (window.wrappedJSObject || window).ace.edit("source-editor");
+          const body = document.querySelector("#translation-body").getBoundingClientRect();
+          const row = [...document.querySelectorAll(".translation-row")]
+            .find((item) => item.getBoundingClientRect().bottom > body.top + 9);
+          return [editor.getFirstVisibleRow() + 1, Number(row.dataset.line)];
+        """
+        scroll = ('(window.wrappedJSObject || window).ace.edit("source-editor")'
+                  '.scrollToLine(arguments[0], false, false, () => {});')
+        browser.execute_script(scroll, script_args=[70])
+        wait_until(lambda: browser.execute_script(top_line)[0] == 71)
+        assert browser.execute_script(top_line)[1] < 60                # Sync is off: the translation stays
+        browser.execute_script('document.querySelector("#translation-sync").click();')
+        wait_until(lambda: browser.execute_script(top_line) == [71, 71])
+        browser.execute_script(scroll, script_args=[74])
+        wait_until(lambda: browser.execute_script(top_line) == [75, 76])   # 75 is the blank line between
 
         def size():
             return browser.execute_script(
@@ -8084,6 +8110,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         wait_until(lambda: browser.execute_script(
             'return document.querySelectorAll(".translation-para").length === 40;'))
         assert size() == before + 1
+        assert browser.execute_script('return document.querySelector("#translation-sync").checked;') is True
 
         # The server started again and the command's program is not there: the head says so,
         # on its one line, and the translations made before still show.
@@ -8098,7 +8125,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         assert browser.execute_script(head) == tall
         assert browser.execute_script(
             'return document.querySelector(".translation-text").textContent;'
-        ) == "T Paragraph number 0 has words\nacross two lines."
+        ) == "T Paragraph number 0 has words"
     finally:
         if browser is not None:
             browser.quit()
@@ -8118,7 +8145,7 @@ def test_the_translation_says_what_it_waits_for_until_there_is_a_pdf(tmp_path: P
 
     def translated(command, prompt, cwd, system):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        return json.dumps({"t": {pid: "T " + text for pid, text in blocks.items()}})
+        return json.dumps({"t": {pid: ["T " + line for line in lines] for pid, lines in blocks.items()}})
 
     monkeypatch.setattr("tex_mcp_web.translate.run_command", translated)
     gate = threading.Event()
@@ -8187,6 +8214,109 @@ def test_the_translation_says_what_it_waits_for_until_there_is_a_pdf(tmp_path: P
             'return document.querySelectorAll(".translation-para.on-page").length;') == 2, timeout=60)
     finally:
         gate.set()
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_translation_pane_chooses_a_model_by_name_and_retranslates_after_saying_how_many(
+        tmp_path: Path, monkeypatch) -> None:
+    """The pane lists the models of the user's own file by name, the one in use chosen. Choosing
+    another writes its name there, and new paragraphs go to it while those translated before
+    stay. A translation kept in one piece shows as one block until Retranslate, which says how
+    many paragraphs it sends before it sends them. A model that names no entry says so in the
+    pane, and the list still chooses one."""
+    import pymupdf
+
+    from tex_mcp_web import translate
+    from tex_mcp_web.config import user_config_file
+    from tex_mcp_web.translate import split_paragraphs
+
+    sent = []
+
+    def translated(command, prompt, cwd, system):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        sent.append((command[-1], len(blocks)))
+        return json.dumps({"t": {pid: [command[-1] + " " + line for line in lines] for pid, lines in blocks.items()}})
+
+    monkeypatch.setattr(translate, "run_command", translated)
+    monkeypatch.setattr(translate, "find_program", lambda command: command[0])
+    user = user_config_file()
+    user.parent.mkdir(parents=True)
+    models = ("translation:\n  model: mid   # in use\n  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+              "    - name: small\n      command: llm-tool --model small\n")
+    user.write_text(models, encoding="utf-8")
+    source = ("\\documentclass{article}\n\\begin{document}\n\nThe first paragraph has words\nover two lines.\n\n"
+              "The second paragraph has words\nover two lines too.\n\n\\end{document}\n")
+    (tmp_path / "paper.tex").write_text(source, encoding="utf-8")
+    kept = split_paragraphs(source, "paper.tex")[0]
+    (tmp_path / ".tex-mcp-web").mkdir()
+    (tmp_path / ".tex-mcp-web" / "translations-korean.json").write_text(json.dumps(
+        {kept.key: {"text": "Kept in one piece.", "at": "2026-01-01T00:00:00+00:00"}}), encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\ntranslation:\n  language: Korean\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#translation-btn").textContent;')
+                   == "Translation: Korean")
+        script('document.querySelector("#translation-btn").click();'
+               'document.querySelector(".view-tab[data-view=split]").click();')
+        shown = """return [...document.querySelectorAll(".translation-para")].map((item) =>
+          [...item.querySelectorAll(".translation-text")].map((text) => text.textContent));"""
+        wait_until(lambda: script(shown) == [["Kept in one piece."], ["mid The second paragraph has words",
+                                                                      "mid over two lines too."]])
+        picker = """const select = document.querySelector("#translation-model");
+          return [select.hidden, [...select.options].map((option) => option.textContent), select.value,
+                  document.querySelector("#translation-tool").hidden];"""
+        wait_until(lambda: script(picker) == [False, ["mid", "small"], "mid", True])
+
+        choose = """const select = document.querySelector("#translation-model");
+          select.value = arguments[0]; select.dispatchEvent(new Event("change"));"""
+        script(choose, script_args=["small"])
+        wait_until(lambda: user.read_text(encoding="utf-8") == models.replace("model: mid ", "model: small "))
+        (tmp_path / "paper.tex").write_text(
+            source.replace("\\end{document}", "A third paragraph comes last.\n\n\\end{document}"), encoding="utf-8")
+        wait_until(lambda: script(shown)[2:] == [["small A third paragraph comes last."]])
+        assert script(shown)[:2] == [["Kept in one piece."], ["mid The second paragraph has words",
+                                                              "mid over two lines too."]]
+        assert sent == [("mid", 1), ("small", 1)]
+
+        # Retranslate says how many it sends, and sends nothing until the reader agrees.
+        again = 'document.querySelector("#translation-again-btn")'
+        assert script(f"return {again}.textContent;") == "Retranslate"
+        script("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; };"
+               f"{again}.click();")
+        assert script("return window.asked;") == [
+            "Send all 3 paragraphs of paper.tex to llm-tool \u00b7 small to translate them again, line by line?"]
+        script(f"window.confirm = (words) => window.asked.push(words) > 0; {again}.click();")
+        wait_until(lambda: script(shown) == [["small The first paragraph has words", "small over two lines."],
+                                             ["small The second paragraph has words", "small over two lines too."],
+                                             ["small A third paragraph comes last."]])
+        assert sent[2:] == [("small", 3)]
+
+        # A model that names no entry says so, and the list chooses one that is there.
+        user.write_text(models.replace("model: mid ", "model: large "), encoding="utf-8")
+        script('document.querySelector("#translation-file").dispatchEvent(new Event("change"));')
+        wait_until(lambda: script('return document.querySelector("#translation-body").textContent;').endswith(
+            "translation.model is large, which is not the name of an entry in translation.models"))
+        wait_until(lambda: script(picker)[:3] == [False, ["mid", "small"], ""])
+        script(choose, script_args=["mid"])
+        wait_until(lambda: len(script(shown)) == 3)
+        assert "model: mid " in user.read_text(encoding="utf-8")
+    finally:
         if browser is not None:
             browser.quit()
         shared.stop()

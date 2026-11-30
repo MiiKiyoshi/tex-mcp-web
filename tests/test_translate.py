@@ -12,7 +12,6 @@ from tex_mcp_web.translate import (
     build_request,
     load_glossary,
     paragraph_key,
-    fit_lines,
     parse_reply,
     split_paragraphs,
     store_name,
@@ -138,7 +137,7 @@ def test_only_changed_paragraphs_are_sent_again(tmp_path: Path):
     translator.translate(edited)          # nothing new: no call
     assert len(calls) == 2
     reloaded = TranslationStore(tmp_path / "translations.json")
-    assert reloaded.get(edited[1].key) == "KO:Delta epsilon eta."
+    assert reloaded.shown(edited[1]) == ("KO:Delta epsilon eta.", ["KO:Delta epsilon eta."])
 
 
 def test_failed_call_records_error_and_retries_later(tmp_path: Path):
@@ -166,7 +165,7 @@ def test_a_program_that_is_gone_is_found_without_running_the_command(tmp_path: P
 
     store = TranslationStore(tmp_path / "t.json")
     paragraphs = split_paragraphs("Some words here.\n", "a.tex")
-    store.put_many({paragraphs[0].key: "번역"})
+    store.put_many({paragraphs[0].key: {"text": "번역"}})
     asked = []
     translator = Translator(store, [], tmp_path, runner=lambda prompt, cwd: asked.append(prompt),
                             command=["llm-tool", "--model", "mid"])
@@ -299,7 +298,8 @@ def test_a_stand_in_command_translates_through_its_input_and_chatter_around_the_
     paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
     translator.translate(paragraphs)
     assert translator.error is None
-    assert [translator.store.get(p.key) for p in paragraphs] == ["KO Alpha beta gamma.", "KO Delta epsilon zeta."]
+    assert [translator.store.shown(p) for p in paragraphs] == [
+        ("KO Alpha beta gamma.", ["KO Alpha beta gamma."]), ("KO Delta epsilon zeta.", ["KO Delta epsilon zeta."])]
 
 
 def test_a_reply_without_json_shows_what_was_printed():
@@ -350,12 +350,125 @@ def test_a_program_that_is_missing_is_told_by_how_it_was_named(tmp_path):
     assert translate.command_label(["tool.EXE"]) == "tool"
 
 
-def test_a_paragraph_is_translated_line_by_line():
-    """Each source line gets its own line of translation, so the two line up; a reply with
-    too few or too many lines is fitted to the source's count."""
+
+def test_each_source_line_comes_back_on_a_line_of_its_own(tmp_path):
+    """A paragraph goes as the list of its source lines, a comment line inside it left out,
+    and a reply with one line for each is kept and shown line by line."""
     paragraph = split_paragraphs("One two three.\n% note\nFour five six.\n", "a.tex")[0]
     assert paragraph.numbers == (1, 3)
     prompt, ids = build_request([paragraph], [])
-    assert json.dumps(["One two three.", "Four five six."]) in prompt
-    assert parse_reply('{"t": {"p1": ["하나 둘 셋.", "넷 다섯 여섯."]}}', ids) == {"p1": "하나 둘 셋.\n넷 다섯 여섯."}
-    assert fit_lines("a", 3) == "a\n\n" and fit_lines("a\nb\nc", 2) == "a\nb c"
+    assert json.dumps({"p1": ["One two three.", "Four five six."]}) in prompt
+    assert parse_reply('{"t": {"p1": ["하나 둘 셋.", " 넷 다섯 여섯. "]}}', ids) == {"p1": ["하나 둘 셋.", "넷 다섯 여섯."]}
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
+                            runner=lambda prompt, cwd: '{"t": {"p1": ["하나 둘 셋.", "넷 다섯 여섯."]}}')
+    translator.translate([paragraph])
+    assert translator.store.shown(paragraph) == ("하나 둘 셋.\n넷 다섯 여섯.", ["하나 둘 셋.", "넷 다섯 여섯."])
+
+
+def test_a_reply_without_one_line_for_each_source_line_is_shown_as_one_block(tmp_path):
+    """A reply with fewer or more lines than the paragraph has, or one string for the whole
+    paragraph, is kept and shown as one block, never spread over the wrong lines. It is not
+    sent again."""
+    paragraphs = split_paragraphs("One two three\nfour five.\n\nSix seven eight\nnine ten.\n\n"
+                                  "Eleven twelve\nthirteen.\n", "a.tex")
+    reply = {"t": {"p1": ["eins zwei drei vier fünf."], "p2": ["sechs", "sieben", "acht neun zehn."],
+                   "p3": "elf zwölf\ndreizehn."}}
+    calls = []
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
+                            runner=lambda prompt, cwd: calls.append(prompt) or json.dumps(reply))
+    translator.translate(paragraphs)
+    assert [translator.store.shown(p) for p in paragraphs] == [
+        ("eins zwei drei vier fünf.", None), ("sechs\nsieben\nacht neun zehn.", None), ("elf zwölf\ndreizehn.", None)]
+    assert translator.missing(paragraphs) == []
+    translator.translate(paragraphs)
+    assert len(calls) == 1
+
+
+def test_a_translation_kept_as_one_block_shows_as_it_was_and_is_not_sent_again(tmp_path):
+    """A translation kept for a whole paragraph in one piece shows as one block, and nothing
+    sends the paragraph again until its words change; then it comes back line by line. A
+    paragraph whose lines are broken anew, its words the same, keeps its line by line
+    translation and shows it as one block."""
+    source = "Alpha beta gamma\ndelta epsilon.\n\nZeta eta theta\niota kappa.\n"
+    paragraphs = split_paragraphs(source, "a.tex")
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps({paragraphs[0].key: {"text": "- 알파 베타 감마\n- 델타 엡실론.",
+                                                    "at": "2026-01-01T00:00:00+00:00"}}), encoding="utf-8")
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(list(blocks.values()))
+        return json.dumps({"t": {pid: ["T " + line for line in lines] for pid, lines in blocks.items()}})
+
+    translator = Translator(TranslationStore(path), [], tmp_path, runner=runner)
+    translator.translate(paragraphs)
+    assert calls == [[["Zeta eta theta", "iota kappa."]]]
+    assert translator.store.shown(paragraphs[0]) == ("- 알파 베타 감마\n- 델타 엡실론.", None)
+    assert translator.store.shown(paragraphs[1]) == ("T Zeta eta theta\nT iota kappa.", ["T Zeta eta theta", "T iota kappa."])
+
+    changed = split_paragraphs(source.replace("delta epsilon", "delta lambda"), "a.tex")
+    translator.translate(changed)
+    assert calls[-1] == [["Alpha beta gamma", "delta lambda."]]
+    assert translator.store.shown(changed[0])[1] == ["T Alpha beta gamma", "T delta lambda."]
+
+    reflowed = split_paragraphs(source.replace("Zeta eta theta\niota", "Zeta eta\ntheta iota"), "a.tex")
+    assert reflowed[1].key == paragraphs[1].key and translator.missing(reflowed) == []
+    assert translator.store.shown(reflowed[1]) == ("T Zeta eta theta\nT iota kappa.", None)
+
+
+def test_translate_again_sends_every_paragraph_once_and_shows_the_kept_ones_until_the_new_arrive(tmp_path):
+    """again() sends every paragraph once more, a text that repeats counted once. Until a new
+    translation arrives the kept one shows, and a failed run leaves it and tries again."""
+    source = "Alpha beta gamma.\n\nDelta epsilon zeta.\n\nAlpha beta gamma.\n"
+    paragraphs = split_paragraphs(source, "a.tex")
+    store = TranslationStore(tmp_path / "t.json")
+    store.put_many({paragraphs[0].key: {"text": "old one"}, paragraphs[1].key: {"text": "old two"}})
+    calls = []
+
+    def runner(prompt, cwd):
+        calls.append(prompt)
+        if len(calls) == 1:
+            raise RuntimeError("busy")
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        return json.dumps({"t": {pid: ["new " + line for line in lines] for pid, lines in blocks.items()}})
+
+    translator = Translator(store, [], tmp_path, runner=runner)
+    assert translator.missing(paragraphs) == []
+    assert translator.again(paragraphs) == 2
+    assert translator.missing(paragraphs) == paragraphs[:2]
+    translator.translate(paragraphs)
+    assert translator.error == "busy" and [store.shown(p)[0] for p in paragraphs] == ["old one", "old two", "old one"]
+    translator.translate(paragraphs)
+    assert translator.error is None and translator.missing(paragraphs) == []
+    assert [store.shown(p)[1] for p in paragraphs] == [["new Alpha beta gamma."], ["new Delta epsilon zeta."],
+                                                         ["new Alpha beta gamma."]]
+
+
+def test_a_changed_command_takes_the_next_batch_of_the_job_already_running(tmp_path, monkeypatch):
+    """use() changes the command of the translator, whose job keeps its paragraphs: the next
+    batch goes to the new command, and no second job sends the same paragraphs. What the old
+    command's run failed with is not said of the new one."""
+    from tex_mcp_web import translate
+
+    monkeypatch.setattr(translate, "BATCH", 1)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, command=["old-tool"])
+    used = []
+
+    def run(command, prompt, cwd, system):
+        used.append(command[0])
+        if len(used) == 1:
+            translator.use(["new-tool"])
+            assert translator.start(paragraphs) is False
+        return '{"t": {"p1": ["T"]}}'
+
+    monkeypatch.setattr(translate, "run_command", run)
+    translator.translate(paragraphs)
+    assert used == ["old-tool", "new-tool"] and translator.missing(paragraphs) == []
+    translator.error = "new-tool exited with 1"
+    translator.use(["new-tool"])
+    assert translator.error == "new-tool exited with 1"
+    translator.use(["other-tool"])
+    assert translator.command == ["other-tool"] and translator.error is None
+

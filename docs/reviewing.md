@@ -314,17 +314,30 @@ as in **Translation: Korean**, and is checked while the translation is shown. Ot
 reads **Translation…**, and the pane explains how to set translation up.
 
 In Split, **Translation in Split** in Settings places the translation. Drag the dividers to
-resize the panes. Each placement keeps its own sizes, and the page remembers them. Each
-paragraph shows its source lines, the paragraphs on the current PDF page are marked, and the
-one at the editor's cursor is highlighted and scrolled into view. The **A−** and **A+**
-buttons change the text size.
+resize the panes. Each placement keeps its own sizes, and the page remembers them. The
+paragraphs on the current PDF page are marked, and the one at the editor's cursor is
+highlighted and scrolled into view. The **A−** and **A+** buttons change the text size.
 
-The command in `translation.command` does the translation, as the
-[configuration](configuration.md) describes. The pane's header names its program and model,
-and shows the full command when you point at it. Nothing is translated until a language and a
-command are set, and until then the pane says which is missing. The easiest way to set them is
-to ask your agent to set up translation to your language. It proposes a command from the
-installed tool's own help and tests it before saving it.
+Each line of a paragraph is translated on a line of its own, shown beside the source line's
+number, and clicking it shows that line in the editor. With **Sync** checked, the translation
+scrolls with the editor, keeping the editor's top line at its own top, and the browser
+remembers the choice. A paragraph whose translation does not have one line for each of its
+source lines shows it as one block beside the paragraph's lines. That happens when the model
+answers with another number of lines, when the paragraph's lines were broken differently after
+it was translated, and for a translation kept in one piece, as earlier versions made them.
+**Retranslate** in the header asks you first, naming how many paragraphs it sends, and then
+sends every paragraph of the file shown to be translated again, line by line. The translations
+kept stay until the new ones arrive.
+
+The command that translates is set as the [configuration](configuration.md) describes. The
+pane's header names its program and model, and shows the full command when you point at it.
+When your own config file lists models, the header lists them by name instead, the one in use
+chosen. Choosing another one sends the paragraphs not yet translated to it, and the
+translations kept stay. Your agent adds a model to the list when you ask it to. Nothing is
+translated until a language and a command are set, and until then the pane says which is
+missing. The easiest way to set them is to choose a language when your agent sets up the
+folder, or to ask it at any time to set up translation to your language. It proposes a
+command from the installed tool's own help and tests it before saving it.
 
 A coding agent's command can send its own instructions and your instruction files along with
 every paragraph, many times the size of the text itself. The agent measures what the command

@@ -72,9 +72,12 @@ def main_in_folder(files) -> None:
 async def test_the_list_holds_the_papers_files_and_folders_and_marks_those_the_editor_opens(files):
     """The list holds the paper's sources and figures and every folder whose name has no dot in
     front, and marks the files the Source tab opens. The paper's settings, what latexmk or make
-    would run, git's folder, secrets and what the build leaves are not in it."""
+    would run, git's folder, secrets and what the build leaves are not in it. It says how many
+    days the trash keeps what is deleted, for the page's question before a delete."""
+    from tex_mcp_web.files_panel import TRASH_DAYS
+
     data = await (await files.client.get("/files")).json()
-    assert data["root"] == "paper" and data["rename_off"] is None
+    assert data["root"] == "paper" and data["rename_off"] is None and data["trash_days"] == TRASH_DAYS
     assert [(entry["path"], entry.get("source")) for entry in data["entries"]] == [
         ("build", None), ("empty", None), ("fig", None), ("fig/a.png", False), ("paper.tex", True),
         ("style.sty", False)]

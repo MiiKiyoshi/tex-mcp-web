@@ -29,8 +29,9 @@ const ITEM = '[role="treeitem"]';
 
 export function createFiles({ openSource, refreshSources, unsaved, letGo, resized }) {
   // The files listed, by path too; the folders open; the menu shown; the row the keys are on;
-  // and why rename and move are off, or null while they are on.
-  const state = { entries: [], byPath: new Map(), open: openFolders(), menu: null, active: null, renameOff: null };
+  // why rename and move are off, or null while they are on; and the days the trash keeps a file.
+  const state = { entries: [], byPath: new Map(), open: openFolders(), menu: null, active: null, renameOff: null,
+    trashDays: null };
 
   function openFolders() {
     try { return new Set(JSON.parse(localStorage.getItem("texMcpFilesOpen") || "[]")); } catch { return new Set(); }
@@ -147,6 +148,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
     state.entries = data.entries;
     state.byPath = new Map(data.entries.map((entry) => [entry.path, entry]));
     state.renameOff = data.rename_off;
+    state.trashDays = data.trash_days;
     $("#files-root").textContent = data.root || "Files";
     render();
   }
@@ -387,7 +389,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   async function remove(entry) {
     const what = entry.dir ? `the folder ${entry.path} and everything in it` : entry.path;
     const edits = editsIn(entry.path);
-    if (!confirm(`Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after 7 days.`
+    if (!confirm(`Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after ${state.trashDays} days.`
       + (edits ? ` ${lost(edits, "deleted")}` : ""))) return;
     await change(edits, () => post("/files/delete", { path: entry.path }), () => {
       if (state.active === entry.path) state.active = parentOf(entry.path);

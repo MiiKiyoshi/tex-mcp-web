@@ -145,7 +145,8 @@ class FilesPanel:
 
     async def _list(self, request: web.Request) -> web.Response:
         """The paper's folders and files, each file marked with whether the Source tab opens
-        it, and why rename and move are off, or None while they are on."""
+        it, why rename and move are off, or None while they are on, and how many days the
+        trash keeps what is deleted."""
         self._empty_trash()
         config = self.config()
         entries = []
@@ -173,7 +174,7 @@ class FilesPanel:
 
         walk(self.root)
         return web.json_response({"root": self.root.name, "entries": entries,
-                                  "rename_off": RENAME_OFF if self.synced() else None})
+                                  "rename_off": RENAME_OFF if self.synced() else None, "trash_days": TRASH_DAYS})
 
     async def _raw(self, request: web.Request) -> web.StreamResponse:
         path = self._path(request.query.get("path"))
