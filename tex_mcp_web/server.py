@@ -430,14 +430,28 @@ def load_synctex_for_main(main_file: Path) -> SyncTeXData | None:
 
 
 
+def _config_value(value: Any) -> str:
+    """*value* as a config line writes it: ``true`` for True, and a string as it is, or quoted
+    when YAML would read it as something else, as a name with # or ': ' in it."""
+    if value is True:
+        return "true"
+    try:
+        if yaml.safe_load(f"key: {value}") == {"key": value}:
+            return str(value)
+    except yaml.YAMLError:
+        pass
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
     """Set or remove top-level ``key: value`` lines of a config, leaving every other line,
-    comment and order as it was. A value None removes the key; True is written ``true``."""
+    comment and order as it was. A value None removes the key; True is written ``true``. A
+    value the config would not read back as it was given is refused, and nothing is written."""
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     for key, value in changes.items():
         pattern = re.compile(rf"^{re.escape(key)}\s*:")
         found = [i for i, line in enumerate(lines) if pattern.match(line)]
-        text = None if value is None else f"{key}: {'true' if value is True else value}\n"
+        text = None if value is None else f"{key}: {_config_value(value)}\n"
         for i in reversed(found[1:]):
             del lines[i]
         if found:
@@ -450,7 +464,10 @@ def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
                 lines[-1] += "\n"
             lines.append(text)
     new = "".join(lines)
-    yaml.safe_load(new)              # still a config before it replaces the old one
+    read = yaml.safe_load(new) or {}     # still a config before it replaces the old one
+    for key, value in changes.items():
+        if read.get(key) != value:
+            raise ValueError(f"{key} would read back as {read.get(key)!r}, not {value!r}")
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(new, encoding="utf-8")
     # The agent's processes read the config on every tool call.
@@ -648,7 +665,9 @@ class TexMcpWebServer:
         app.on_cleanup.append(lambda _app: self._stop_overleaf_live())
         self.review.add_routes(app)
         self.update.add_routes(app)
-        FilesPanel(self.watch_dir, self.broadcast).add_routes(app)
+        FilesPanel(self.watch_dir, lambda message: self.broadcast(message), config=lambda: self.config,
+                   adding=self._overleaf_adding, synced=self._files_synced,
+                   main_moved=self._main_moved).add_routes(app)
         return app
 
     # ----- compile + watch -----
@@ -963,6 +982,9 @@ class TexMcpWebServer:
                         self.overleaf_hand.tracking = self.overleaf_live.tracking
                         self.overleaf_live.files = self.overleaf_hand
                 await self.overleaf_live.start()
+                # The file panel offers no rename or move while files follow Overleaf.
+                if self._files_synced():
+                    await self.broadcast({"type": "files_changed"})
         elif live is not None and self._overleaf_live_stop is None:
             loop = asyncio.get_running_loop()
             self._overleaf_live_stop = loop.call_later(
@@ -1036,6 +1058,7 @@ class TexMcpWebServer:
         if reader is not None:
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
+        synced = self._files_synced()
         live, self.overleaf_live = self.overleaf_live, None
         self.overleaf_hand = None
         if live is not None:
@@ -1045,9 +1068,11 @@ class TexMcpWebServer:
         if sync is not None:
             await sync.stop()
         # The pages hear that the session ended, and that no files follow Overleaf any more,
-        # live or by hand.
+        # live or by hand, so the file panel offers rename and move again.
         if live is not None:
             await self.broadcast({"type": "overleaf_live", **live.snapshot()})
+        if synced:
+            await self.broadcast({"type": "files_changed"})
 
     def _overleaf_live_changed(self) -> None:
         """Changes come in bursts (a typist's cursor); the page hears of them a little later,
@@ -1476,6 +1501,17 @@ class TexMcpWebServer:
         except (ConnectionError, asyncio.TimeoutError):
             return web.json_response({"error": "The connection to Overleaf closed before it answered. Try again."},
                                      status=502)
+
+    def _files_synced(self) -> bool:
+        """Whether the paper's files sync with Overleaf by hand or live, where Overleaf would take
+        a renamed file for a deleted one and a new one."""
+        return self.overleaf_sync is not None or self.overleaf_hand is not None
+
+    async def _main_moved(self, main: str) -> None:
+        """The file panel renamed or moved the main file to *main*: the paper's settings name it
+        there and are taken up, as when they are saved."""
+        _set_config_keys(self.config.config_path, {"main": main})
+        await self.on_file_change(str(self.config.config_path))
 
     def _overleaf_adding(self) -> tuple[list[str], set[str]]:
         """The patterns of files only here that Send adds to Overleaf, and the paper's own

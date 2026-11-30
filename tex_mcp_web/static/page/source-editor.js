@@ -16,7 +16,7 @@
 // when it does: opened(listener), a file opened, cursorMoved(listener), drawn(listener), the
 // editor drawn again, compileAsked(listener), :make with Vim keys, and suggestionChosen(listener),
 // told the id of a suggested edit chosen at its line; the file open (file(), dirty(), open(path, line, force, focus),
-// save(), refreshFiles(), sourceChanged(message)); the editor (started(), ace(), resize(),
+// save(), refreshFiles(), letGo(path), sourceChanged(message)); the editor (started(), ace(), resize(),
 // focus(), setTheme(), holdCursorLine(), cursorRow()); a place shown in it (showPlace(row,
 // column), selectQuote(quote, first, last)); markComments(), applyLeaf(), for the leaf beside
 // + Comment, and scheduleCompletions(delay).
@@ -86,6 +86,9 @@ export function createSourceEditor({
     sourceRevision: null,
     sourceDirty: false,
     sourceLoading: false,
+    // The file whose unsaved edits the reader agreed in the file panel to lose, while the panel
+    // renames, moves or deletes it: no other file opening in its place asks about them again.
+    letGo: null,
     // What the editor's status line last said of the file, how ("", "dirty" or "conflict"), and
     // whether it was said since the cursor last moved.
     sourceStatus: { text: "Open Source to edit", kind: "", fresh: true },
@@ -248,7 +251,7 @@ export function createSourceEditor({
       }
       return true;
     }
-    if (!force && state.sourceDirty && path !== state.sourcePath
+    if (!force && state.sourceDirty && path !== state.sourcePath && state.letGo !== state.sourcePath
         && !confirm(`Discard unsaved changes to ${state.sourcePath}?`)) {
       showSourceFile(state.sourcePath);
       return false;
@@ -641,6 +644,7 @@ export function createSourceEditor({
     open: openSource,
     save: saveSource,
     refreshFiles: refreshSourceFiles,
+    letGo: (path) => { state.letGo = path; },
     sourceChanged,
     resize: () => state.editor?.resize(),
     focus: () => state.editor?.focus(),

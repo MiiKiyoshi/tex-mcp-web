@@ -1,24 +1,36 @@
-// The file panel on the left: the paper's folder as a tree, opened by the folder button in the
+// The file panel on the left: the paper's files as a tree, opened by the folder button in the
 // top bar, which the browser keeps open or closed for next time. On a wide screen the panel is a
 // column of its own. On a narrow or upright one style.css lays it over the workspace, and it
-// closes once a file is chosen. A source file opens in the editor, an image in a preview over
-// the page, and any other file in a tab of its own. Each row's ⋯ (or a right click) renames, moves to the trash, deletes for good or
-// downloads it, and the head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
-// computer upload into the folder they land on, and a row dragged onto a folder moves there.
+// closes once a file is chosen. The server lists the paper's own files and folders and nothing
+// else in its folder (files_panel.py). A file the Source tab opens goes to the editor, an image or
+// a PDF to a preview over the page, and any other file to a tab of its own. Each row's ⋯ (or a
+// right click) renames, downloads or deletes it into the trash, and the head's ⋯ makes a file or
+// a folder or uploads files. Files and folders dropped from the computer upload into the folder
+// they land on, and a row dragged onto a folder moves there. While the files sync with Overleaf by
+// hand or live, the server turns rename and move off, and the panel offers neither.
+//
+// The tree takes the keys of a WAI-ARIA tree: up and down move from row to row, right opens a
+// folder and then goes into it, left closes it or goes to the folder a row is in, Enter opens, F2
+// renames, Delete deletes, and the context menu key or Shift+F10 opens the row's menu, whose items
+// up and down move through and Escape closes.
 //
 // createFiles takes openSource(file), which opens a source file in the editor and says whether
-// it did, refreshSources(), after the files change, and resized(), after the panel opens or
-// closes. It gives attach() and refresh().
+// it did; refreshSources(), after the files change; unsaved(), the file the editor holds unsaved
+// edits to, or null; letGo(path), which tells the editor that the reader agreed to lose the
+// edits to *path*, and null that the panel is done with them; and resized(), after the panel
+// opens or closes. It gives attach() and refresh().
 
 import { $, h } from "../shared/dom.js";
 import { responseError } from "../shared/comment-api.js";
 
-const SOURCE_TYPES = /\.(tex|bib|sty|cls|bst|bbx|cbx|txt|md)$/i;
 const IMAGE_TYPES = /\.(png|jpe?g|gif|svg|webp)$/i;
 const DRAG_TYPE = "application/x-tex-mcp-path";
+const ITEM = '[role="treeitem"]';
 
-export function createFiles({ openSource, refreshSources, resized }) {
-  const state = { entries: [], open: openFolders(), menu: null };
+export function createFiles({ openSource, refreshSources, unsaved, letGo, resized }) {
+  // The files listed, by path too; the folders open; the menu shown; the row the keys are on;
+  // and why rename and move are off, or null while they are on.
+  const state = { entries: [], byPath: new Map(), open: openFolders(), menu: null, active: null, renameOff: null };
 
   function openFolders() {
     try { return new Set(JSON.parse(localStorage.getItem("texMcpFilesOpen") || "[]")); } catch { return new Set(); }
@@ -56,14 +68,38 @@ export function createFiles({ openSource, refreshSources, resized }) {
     alert(error.message);
   }
 
+  // A line under the search box, as what an upload left out; "" hides it.
+  function say(text, title = "") {
+    const line = $("#files-status");
+    line.textContent = text;
+    line.title = title;
+    line.hidden = !text;
+  }
+
   async function changed() {
     await refresh();
-    refreshSources();
+    await refreshSources();
+  }
+
+  // *request* sent, *done* once it succeeds, and the lists read again. With *edits*, the file
+  // whose unsaved edits the reader agreed to lose, the editor lets them go without asking again,
+  // also when the server tells the page of the change before the request answers, and keeps
+  // them when the request fails.
+  async function change(edits, request, done = () => {}) {
+    letGo(edits);
+    try {
+      await request();
+      done();
+      await changed();
+    } finally {
+      letGo(null);
+    }
   }
 
   // ----- the tree -----
 
-  // Outline icons by kind, drawn as the file browser of tmux-mobile draws them.
+  // Outline icons: a folder closed and open, and a file by kind, code, a document, a table, an
+  // image, Markdown or a PDF; with the chevron that opens a folder and the magnifier of the search.
   const ICONS = {
     folder: '<path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>',
     open: '<path d="M2 11V6a2 2 0 0 1 2-2h5l2 2h8a2 2 0 0 1 2 2v3M4 11h18l-3 10H2Z"/>',
@@ -109,6 +145,8 @@ export function createFiles({ openSource, refreshSources, resized }) {
     if (!response.ok) return;
     const data = await response.json();
     state.entries = data.entries;
+    state.byPath = new Map(data.entries.map((entry) => [entry.path, entry]));
+    state.renameOff = data.rename_off;
     $("#files-root").textContent = data.root || "Files";
     render();
   }
@@ -131,51 +169,90 @@ export function createFiles({ openSource, refreshSources, resized }) {
     $("#files-count").textContent = String((children.get("") ?? []).length);
     const tree = $("#files-tree");
     const scroll = tree.scrollTop;
+    // The keys stay on their row when the tree is drawn again, and stay away from it when they
+    // are elsewhere, as in the editor.
+    const focused = tree.contains(document.activeElement);
     tree.replaceChildren(...(top.length ? top
       : [h("p", { class: "files-empty", text: query ? "No file names match." : "This folder is empty." })]));
     tree.scrollTop = scroll;
+    const active = [...tree.querySelectorAll(ITEM)].find((item) => item.dataset.path === state.active);
+    select(active ?? tree.querySelector(ITEM), focused);
   }
 
+  // Each row is a tree item that holds the group of its folder's rows. The chevron and the ⋯
+  // answer the pointer, and the keys do what they do from the row.
   function node(entry, depth, expanded, nodes) {
     const kind = kindOf(entry);
     const row = h("div", {
       class: "files-row",
-      draggable: "true",
+      draggable: state.renameOff ? "false" : "true",
       data: { path: entry.path, dir: entry.dir ? "1" : "" },
-      oncontextmenu: (event) => {
-        event.preventDefault();
-        openMenu(entry, row);
-      },
-    });
-    if (entry.dir) {
-      row.append(h("button", {
-        class: "files-toggle", type: "button", "aria-expanded": String(expanded),
-        "aria-label": `${expanded ? "Collapse" : "Expand"} ${nameOf(entry.path)}`,
-        onclick: () => choose(entry),
-      }, icon("chevron")));
-    } else {
-      row.append(h("span", { class: "files-spacer" }));
-    }
-    const glyph = h("span", { class: "files-icon" }, icon(entry.dir ? (expanded ? "open" : "folder") : kind));
-    row.append(
-      h("button", {
-        class: `files-entry kind-${kind}`, type: "button", title: entry.path, role: "treeitem",
-        "aria-level": String(depth + 1), ...(entry.dir ? { "aria-expanded": String(expanded) } : {}),
-        onclick: () => choose(entry),
-      }, glyph, h("span", { class: "files-name", text: nameOf(entry.path) }),
+    },
+    entry.dir ? h("span", { class: "files-toggle", onclick: () => choose(entry) }, icon("chevron"))
+      : h("span", { class: "files-spacer" }),
+    h("span", { class: `files-entry kind-${kind}`, title: entry.path, onclick: () => choose(entry) },
+      h("span", { class: "files-icon" }, icon(entry.dir ? (expanded ? "open" : "folder") : kind)),
+      h("span", { class: "files-name", text: nameOf(entry.path) }),
       entry.link ? h("span", { class: "files-link", title: "Symbolic link", text: "↗" }) : null,
       entry.dir ? null : h("small", { class: "files-size", text: sizeOf(entry.size) })),
-      h("button", {
-        class: "files-more", type: "button", "aria-label": `${nameOf(entry.path)} menu`, "aria-haspopup": "menu",
-        onclick: (event) => openMenu(entry, event.currentTarget),
-      }, "⋯"));
-    const wrapper = h("div", { class: "files-node", role: "none" }, row);
+    h("span", { class: "files-more", "aria-hidden": "true", onclick: (event) => openMenu(entry, event.currentTarget) }, "⋯"));
+    const item = h("div", {
+      class: "files-node", role: "treeitem", tabindex: "-1", "aria-label": nameOf(entry.path),
+      "aria-level": String(depth + 1), "aria-selected": "false", data: { path: entry.path },
+      ...(entry.dir ? { "aria-expanded": String(expanded) } : {}),
+    }, row);
     if (entry.dir && expanded) {
       const inside = nodes(entry.path, depth + 1);
-      wrapper.append(h("div", { class: "files-children", role: "group" },
+      item.append(h("div", { class: "files-children", role: "group" },
         ...(inside.length ? inside : [h("p", { class: "files-note", text: "Empty folder" })])));
     }
-    return wrapper;
+    return item;
+  }
+
+  // *item* made the row the keys are on: the one Tab reaches, marked selected, and focused
+  // when *focus* says so.
+  function select(item, focus = true) {
+    if (!item) return;
+    for (const other of $("#files-tree").querySelectorAll(`${ITEM}[tabindex="0"]`)) {
+      other.tabIndex = -1;
+      other.setAttribute("aria-selected", "false");
+    }
+    item.tabIndex = 0;
+    item.setAttribute("aria-selected", "true");
+    state.active = item.dataset.path;
+    if (focus) item.focus();
+  }
+
+  function treeKey(event) {
+    const item = event.target.closest?.(ITEM);
+    if (!item || event.altKey || event.ctrlKey || event.metaKey) return;
+    const entry = state.byPath.get(item.dataset.path);
+    const items = [...$("#files-tree").querySelectorAll(ITEM)];
+    const at = items.indexOf(item);
+    const expanded = item.getAttribute("aria-expanded") === "true";
+    const key = event.shiftKey && event.key === "F10" ? "ContextMenu" : event.key;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      select(items[at + (key === "ArrowDown" ? 1 : -1)]);
+    } else if (key === "ArrowRight") {
+      if (entry.dir && !expanded) choose(entry);
+      else if (expanded && item.contains(items[at + 1])) select(items[at + 1]);
+    } else if (key === "ArrowLeft") {
+      if (expanded) choose(entry);
+      else select(item.parentElement.closest(ITEM));
+    } else if (key === "Enter" || key === " ") {
+      choose(entry);
+    } else if (key === "F2") {
+      if (state.renameOff) say(state.renameOff);
+      else rename(entry).catch(report);
+    } else if (key === "Delete") {
+      remove(entry).catch(report);
+    } else if (key === "ContextMenu") {
+      openMenu(entry, item.querySelector(".files-row"), item);
+    } else {
+      return;
+    }
+    // The comment list's keys, which hear the rest, leave these alone.
+    event.preventDefault();
   }
 
   async function choose(entry) {
@@ -186,14 +263,17 @@ export function createFiles({ openSource, refreshSources, resized }) {
       render();
       return;
     }
-    if (overWorkspace()) setOpen(false);
-    if (SOURCE_TYPES.test(entry.path)) {
+    if (entry.source) {
+      // The editor asks first when it holds unsaved edits to another file. Kept, they stay
+      // there with the file that has them, and nothing else opens.
       try {
-        if (await openSource(entry.path)) return;
+        if (await openSource(entry.path) && overWorkspace()) setOpen(false);
+        return;
       } catch (error) {
         console.error(error);
       }
     }
+    if (overWorkspace()) setOpen(false);
     if (IMAGE_TYPES.test(entry.path) || /\.pdf$/i.test(entry.path)) showImage(entry.path);
     else window.open(rawUrl(entry.path), "_blank", "noopener");
   }
@@ -211,57 +291,87 @@ export function createFiles({ openSource, refreshSources, resized }) {
 
   // ----- a row's ⋯ -----
 
-  function closeMenu() {
+  // The menu closed, and the keys back on *back*, the row or button it opened from by keys.
+  function closeMenu(back = null) {
     state.menu?.remove();
     state.menu = null;
+    back?.focus();
   }
 
-  function openMenu(entry, anchor) {
+  // The menu of *entry* at *anchor*. Opened by keys, it takes them, and gives them back to
+  // *back* when it closes.
+  function openMenu(entry, anchor, back = null) {
     closeMenu();
-    if (entry.root) {
-      const item = (text, action) => h("button", {
-        type: "button", role: "menuitem", text,
-        onclick: () => {
-          closeMenu();
-          Promise.resolve(action()).catch(report);
-        },
-      });
-      return placeMenu(h("div", { class: "files-menu", role: "menu" },
-        item("New file…", () => create("", false)),
-        item("New folder…", () => create("", true)),
-        item("Upload…", () => upload("")),
-        item("Refresh", () => refresh())), anchor);
-    }
     const item = (text, action) => h("button", {
-      type: "button", role: "menuitem", text,
+      type: "button", role: "menuitem", tabindex: "-1", text,
       onclick: () => {
-        closeMenu();
-        action().catch(report);
+        closeMenu(back);
+        Promise.resolve(action()).catch(report);
       },
     });
-    const menu = h("div", { class: "files-menu", role: "menu" },
-      item("Rename…", () => rename(entry)),
-      entry.dir ? item("New file here…", () => create(entry.path, false)) : null,
-      entry.dir ? item("New folder here…", () => create(entry.path, true)) : null,
-      entry.dir ? item("Upload here…", async () => upload(entry.path)) : null,
-      entry.dir ? null : item("Download", async () => download(entry.path)),
-      item("Delete", () => remove(entry)),
-      item("Delete permanently", () => remove(entry, true)));
-    placeMenu(menu, anchor);
-  }
-
-  function placeMenu(menu, anchor) {
+    const items = entry.root ? [
+      item("New file…", () => create("", false)),
+      item("New folder…", () => create("", true)),
+      item("Upload…", () => upload("")),
+      item("Refresh", () => refresh())]
+      : [
+        state.renameOff ? null : item("Rename…", () => rename(entry)),
+        entry.dir ? item("New file here…", () => create(entry.path, false)) : null,
+        entry.dir ? item("New folder here…", () => create(entry.path, true)) : null,
+        entry.dir ? item("Upload here…", () => upload(entry.path)) : null,
+        entry.dir ? null : item("Download", () => download(entry.path)),
+        item("Delete", () => remove(entry))];
+    const menu = h("div", {
+      class: "files-menu", role: "menu", data: { path: entry.path ?? "" },
+      onkeydown: (event) => menuKey(event, back),
+      // The context menu key, pressed on a row, may reach the menu it opened.
+      oncontextmenu: (event) => event.preventDefault(),
+    }, ...items);
     const box = anchor.getBoundingClientRect();
     Object.assign(menu.style, { left: `${box.left}px`, top: `${box.bottom + 2}px` });
     document.body.append(menu);
     state.menu = menu;
+    if (back) menu.querySelector("button").focus();
+  }
+
+  function menuKey(event, back) {
+    const items = [...state.menu.querySelectorAll('[role="menuitem"]')];
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      closeMenu(back);
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
+  // The file the editor holds unsaved edits to when it is *path* or lies in it, else null.
+  function editsIn(path) {
+    const open = unsaved();
+    return open && (open === path || open.startsWith(`${path}/`)) ? open : null;
+  }
+
+  function lost(edits, done) {
+    return `The unsaved changes to ${edits} in the editor are lost once it is ${done}.`;
   }
 
   async function rename(entry) {
-    const to = prompt(`New name or path for ${entry.path}`, entry.path);
-    if (!to || to.trim() === entry.path) return;
-    await post("/files/rename", { from: entry.path, to: to.trim() });
-    await changed();
+    const to = prompt(`New name or path for ${entry.path}`, entry.path)?.trim();
+    if (!to || to === entry.path) return;
+    await move(entry.path, to, "renamed");
+  }
+
+  // *from* renamed or moved to *to*, once the reader agrees to lose unsaved edits to it.
+  async function move(from, to, done) {
+    const edits = editsIn(from);
+    if (edits && !confirm(`${lost(edits, done)} ${done === "renamed" ? "Rename" : "Move"} ${from}?`)) return;
+    await change(edits, () => post("/files/rename", { from, to }), () => {
+      if (state.active === from) state.active = to;
+      if (parentOf(to)) state.open.add(parentOf(to));
+      keepOpenFolders();
+    });
   }
 
   async function create(folder, dir) {
@@ -274,13 +384,14 @@ export function createFiles({ openSource, refreshSources, resized }) {
     await changed();
   }
 
-  async function remove(entry, permanent = false) {
+  async function remove(entry) {
     const what = entry.dir ? `the folder ${entry.path} and everything in it` : entry.path;
-    const asked = permanent ? `Delete ${what} for good? This cannot be undone.`
-      : `Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after 7 days.`;
-    if (!confirm(asked)) return;
-    await post("/files/delete", { path: entry.path, permanent });
-    await changed();
+    const edits = editsIn(entry.path);
+    if (!confirm(`Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after 7 days.`
+      + (edits ? ` ${lost(edits, "deleted")}` : ""))) return;
+    await change(edits, () => post("/files/delete", { path: entry.path }), () => {
+      if (state.active === entry.path) state.active = parentOf(entry.path);
+    });
   }
 
   function download(path) {
@@ -302,24 +413,42 @@ export function createFiles({ openSource, refreshSources, resized }) {
     input.click();
   }
 
-  async function send(folder, files, replace = false) {
-    const form = new FormData();
-    form.append("dir", folder);
-    if (replace) form.append("replace", "1");
-    for (const { file, path } of files) {
-      form.append("path", path);
-      form.append("file", file, nameOf(path));
+  // *files* uploaded into *folder*, and a name already there replaced once the reader agrees.
+  // The server leaves out what is none of the paper's files, and the line under the search box
+  // says how many. The list is read again whatever the upload ends in, since what came before
+  // an error is saved.
+  async function send(folder, files) {
+    say("");
+    let replace = false;
+    try {
+      for (;;) {
+        const form = new FormData();
+        form.append("dir", folder);
+        if (replace) form.append("replace", "1");
+        for (const { file, path } of files) {
+          form.append("path", path);
+          form.append("file", file, nameOf(path));
+        }
+        const response = await fetch("/files/upload", { method: "POST", body: form });
+        if (response.status === 409 && !replace) {
+          const why = await responseError(response);
+          if (!confirm(`${why}. Replace the files that are already there?`)) return;
+          replace = true;
+          continue;
+        }
+        if (!response.ok) throw new Error(await responseError(response));
+        const { skipped } = await response.json();
+        if (skipped.length) {
+          say(`Left out ${skipped.length} ${skipped.length === 1 ? "file that is" : "files that are"} none of the paper's.`,
+            skipped.join("\n"));
+        }
+        if (folder) state.open.add(folder);
+        keepOpenFolders();
+        return;
+      }
+    } finally {
+      await changed();
     }
-    const response = await fetch("/files/upload", { method: "POST", body: form });
-    if (response.status === 409 && !replace) {
-      const why = await responseError(response);
-      if (confirm(`${why}. Replace the files that are already there?`)) await send(folder, files, true);
-      return;
-    }
-    if (!response.ok) throw new Error(await responseError(response));
-    if (folder) state.open.add(folder);
-    keepOpenFolders();
-    await changed();
   }
 
   // The files of a drop, with the paths inside a dropped folder.
@@ -383,12 +512,8 @@ export function createFiles({ openSource, refreshSources, resized }) {
       const moved = event.dataTransfer.getData(DRAG_TYPE);
       if (moved) {
         const to = folder ? `${folder}/${nameOf(moved)}` : nameOf(moved);
-        if (to === moved || to.startsWith(`${moved}/`)) return;
-        post("/files/rename", { from: moved, to }).then(() => {
-          if (folder) state.open.add(folder);
-          keepOpenFolders();
-          return changed();
-        }).catch(report);
+        if (state.renameOff || to === moved || to.startsWith(`${moved}/`)) return;
+        move(moved, to, "moved").catch(report);
         return;
       }
       droppedFiles(event.dataTransfer).then((files) => files.length && send(folder, files)).catch(report);
@@ -413,10 +538,27 @@ export function createFiles({ openSource, refreshSources, resized }) {
 
   function attach() {
     $("#files-btn").addEventListener("click", () => setOpen(!$(".layout").classList.contains("files-open")));
-    $("#files-root-more").addEventListener("click", (event) => openMenu({ root: true }, event.currentTarget));
+    // A press by keys, which clicks with no pointer, gives the menu the keys.
+    $("#files-root-more").addEventListener("click", (event) =>
+      openMenu({ root: true }, event.currentTarget, event.detail === 0 ? event.currentTarget : null));
     $("#files-search").addEventListener("input", render);
     $(".files-head .files-icon").append(icon("folder"));
     $(".files-search .files-icon").append(icon("search"));
+    const tree = $("#files-tree");
+    tree.addEventListener("keydown", treeKey);
+    // A row clicked takes the keys, as does one reached by Tab.
+    tree.addEventListener("focusin", (event) => {
+      const item = event.target.closest?.(ITEM);
+      if (item && item.tabIndex !== 0) select(item, false);
+    });
+    tree.addEventListener("contextmenu", (event) => {
+      const item = event.target.closest?.(ITEM);
+      if (!item) return;
+      event.preventDefault();
+      // The context menu key opens the menu itself, before this event comes.
+      if (state.menu?.dataset.path === item.dataset.path) return;
+      openMenu(state.byPath.get(item.dataset.path), item.querySelector(".files-row"));
+    });
     document.addEventListener("pointerdown", (event) => {
       if (state.menu && !state.menu.contains(event.target)) closeMenu();
     });

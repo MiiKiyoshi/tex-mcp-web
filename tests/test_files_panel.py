@@ -1,87 +1,266 @@
-"""The page's file panel: the paper's folder listed, and files added, renamed, moved and
-deleted, never outside the paper or in the folders the page and git keep."""
+"""The page's file panel: the paper's own files listed, and added, renamed, moved and deleted
+into the trash, never anything else in the paper's folder or outside it."""
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
-from aiohttp import web
+import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from tex_mcp_web.files_panel import FilesPanel
+from tex_mcp_web import files_panel
+from tex_mcp_web.config import load_config
+from tex_mcp_web.server import TexMcpWebServer, _set_config_keys
+from tests.links import symlink
+
+# Files in the paper's folder that are none of the paper's: its settings, what latexmk and make
+# run, git's folder in either case, secrets, and what a build leaves, the paper's PDF among them.
+NOT_THE_PAPERS = [".tex-mcp-web.yaml", ".latexmkrc", "latexmkrc", "Makefile", ".git/config", ".GIT/config",
+                  ".env", "a.aux", "paper.log", "paper.fls", "paper.fdb_latexmk", "paper.synctex.gz", "paper.pdf",
+                  "Paper.pdf", "__pycache__/x.tex"]
 
 
 @pytest.fixture
 async def files(tmp_path: Path):
     paper = tmp_path / "paper"
     (paper / "fig").mkdir(parents=True)
-    (paper / "main.tex").write_text("x", encoding="utf-8")
+    (paper / "paper.tex").write_text("x", encoding="utf-8")
+    (paper / "style.sty").write_text("x", encoding="utf-8")
     (paper / "fig" / "a.png").write_bytes(b"png")
-    (paper / ".git").mkdir()
+    (paper / "fig" / "notes.txt").write_text("x", encoding="utf-8")
+    (paper / "empty").mkdir()
+    (paper / "build").mkdir()
+    (paper / "build" / "paper.aux").write_text("x", encoding="utf-8")
+    for name in NOT_THE_PAPERS[1:]:
+        (paper / name).parent.mkdir(parents=True, exist_ok=True)
+        (paper / name).write_text("x", encoding="utf-8")
+    (paper / ".tex-mcp-web.yaml").write_text("main: paper.tex\n", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("no", encoding="utf-8")
-    app = web.Application()
-    FilesPanel(paper).add_routes(app)
-    client = TestClient(TestServer(app))
+    server = TexMcpWebServer(load_config(paper / ".tex-mcp-web.yaml"))
+    # A paper named by a new main file is built again, which these tests leave out.
+    server.do_compile = AsyncMock()
+    told = []
+    server.broadcast = AsyncMock(side_effect=told.append)
+    client = TestClient(TestServer(server.app))
     await client.start_server()
-    yield client, paper
+    yield SimpleNamespace(client=client, paper=paper, server=server, told=told)
     await client.close()
 
 
-async def test_the_folder_is_listed_without_the_folders_kept_by_git(files):
-    client, _ = files
-    data = await (await client.get("/files")).json()
-    assert data["root"] == "paper"
-    assert [entry["path"] for entry in data["entries"]] == ["fig", "fig/a.png", "main.tex"]
+def upload(folder: str, *files: tuple[str, bytes], replace: bool = False) -> aiohttp.FormData:
+    """An upload into *folder* of each (path, data), as the page sends it."""
+    form = aiohttp.FormData()
+    form.add_field("dir", folder)
+    if replace:
+        form.add_field("replace", "1")
+    for path, data in files:
+        form.add_field("path", path)
+        form.add_field("file", data, filename="upload")
+    return form
 
 
-@pytest.mark.parametrize("path", ["../secret.txt", "/etc/passwd", ".git/config", "fig/../../secret.txt"])
+def main_in_folder(files) -> None:
+    """The paper's main file moved into tex/, and the settings naming it there."""
+    (files.paper / "tex").mkdir()
+    (files.paper / "paper.tex").rename(files.paper / "tex" / "paper.tex")
+    (files.paper / ".tex-mcp-web.yaml").write_text("main: tex/paper.tex\n", encoding="utf-8")
+    files.server.config = load_config(files.paper / ".tex-mcp-web.yaml")
+
+
+async def test_the_list_holds_the_papers_files_and_folders_and_marks_those_the_editor_opens(files):
+    """The list holds the paper's sources and figures and every folder whose name has no dot in
+    front, and marks the files the Source tab opens. The paper's settings, what latexmk or make
+    would run, git's folder, secrets and what the build leaves are not in it."""
+    data = await (await files.client.get("/files")).json()
+    assert data["root"] == "paper" and data["rename_off"] is None
+    assert [(entry["path"], entry.get("source")) for entry in data["entries"]] == [
+        ("build", None), ("empty", None), ("fig", None), ("fig/a.png", False), ("paper.tex", True),
+        ("style.sty", False)]
+
+
+@pytest.mark.parametrize("name", NOT_THE_PAPERS + ["LATEXMKRC", "A.AUX", "notes.txt"])
+async def test_no_route_reaches_a_file_that_is_not_the_papers(files, name):
+    """A file that is not the paper's cannot be read, deleted or renamed, nor made, uploaded or
+    produced by a rename, whatever the case of its letters. An upload of it is left out."""
+    client, paper = files.client, files.paper
+    there = paper / name
+    there.parent.mkdir(parents=True, exist_ok=True)
+    there.write_text("before", encoding="utf-8")
+    assert (await client.get("/files/raw", params={"path": name})).status == 403
+    assert (await client.post("/files/delete", json={"path": name})).status == 403
+    assert (await client.post("/files/rename", json={"from": name, "to": "taken.tex"})).status == 403
+    there.unlink()
+    assert (await client.post("/files/new", json={"path": name})).status == 403
+    assert (await client.post("/files/rename", json={"from": "style.sty", "to": name})).status == 403
+    answer = await client.post("/files/upload", data=upload("", (name, b"run me")))
+    assert answer.status == 200 and await answer.json() == {"saved": [], "skipped": [name]}
+    assert not there.exists() and (paper / "style.sty").is_file()
+
+
+@pytest.mark.parametrize("path", ["../secret.txt", "/etc/passwd", "fig/../../secret.txt"])
 async def test_no_path_leaves_the_paper(files, path):
-    client, _ = files
+    """A path outside the paper is turned away by the routes that take one."""
+    client = files.client
     assert (await client.get("/files/raw", params={"path": path})).status in (400, 403)
-    response = await client.post("/files/rename", json={"from": "main.tex", "to": path})
+    response = await client.post("/files/rename", json={"from": "paper.tex", "to": path})
     assert response.status in (400, 403)
 
 
-async def test_files_are_made_renamed_moved_and_deleted_into_the_trash(files, tmp_path):
-    client, paper = files
+async def test_a_link_is_handled_where_it_lies_and_read_only_when_it_points_to_one_of_the_papers_files(files):
+    """A link named like one of the paper's files is listed and can be deleted, which removes the
+    link and not what it points to. It is read or written through only when what it points to is
+    the paper's too, so a link opens no latexmkrc and no file outside the paper."""
+    client, paper = files.client, files.paper
+    symlink(paper / "inner.tex", paper / "latexmkrc")
+    symlink(paper / "outer.tex", paper.parent / "secret.txt")
+    symlink(paper / "same.tex", paper / "paper.tex")
+    listed = [entry["path"] for entry in (await (await client.get("/files")).json())["entries"]]
+    assert {"inner.tex", "outer.tex", "same.tex"} <= set(listed)
+    assert (await client.get("/files/raw", params={"path": "inner.tex"})).status == 403
+    assert (await client.get("/files/raw", params={"path": "outer.tex"})).status == 403
+    assert await (await client.get("/files/raw", params={"path": "same.tex"})).text() == "x"
+    answer = await client.post("/files/upload", data=upload("", ("inner.tex", b"run me"), replace=True))
+    assert (await answer.json())["skipped"] == ["inner.tex"]
+    assert (paper / "latexmkrc").read_text(encoding="utf-8") == "x"
+    assert (await client.post("/files/delete", json={"path": "outer.tex"})).status == 200
+    assert not (paper / "outer.tex").is_symlink() and (paper.parent / "secret.txt").is_file()
+
+
+async def test_a_folder_takes_a_name_without_a_dot_in_front_and_a_file_keeps_a_name_of_the_papers(files):
+    """A folder is made, renamed and moved under any name without a dot in front of a part. A
+    file renamed keeps a name the paper's files have, so it cannot take a folder's name like
+    build."""
+    client, paper = files.client, files.paper
+    assert (await client.post("/files/new", json={"path": "figs", "dir": True})).status == 200
+    assert (await client.post("/files/new", json={"path": ".figs", "dir": True})).status == 403
+    assert (await client.post("/files/new", json={"path": "figs/.inner", "dir": True})).status == 403
+    assert (await client.post("/files/rename", json={"from": "figs", "to": ".figs"})).status == 403
+    assert (await client.post("/files/rename", json={"from": "figs", "to": "fig/plots"})).status == 200
+    assert (paper / "fig" / "plots").is_dir()
+    assert (await client.post("/files/rename", json={"from": "fig", "to": "fig/inner"})).status == 400
+    assert (await client.post("/files/rename", json={"from": "style.sty", "to": "style"})).status == 403
+    assert (paper / "style.sty").is_file()
+
+
+async def test_files_are_made_renamed_moved_and_deleted_into_the_trash_and_never_for_good(files):
+    """Files are made, renamed and moved, and a delete always goes to the trash, also one that
+    asks to skip it."""
+    client, paper = files.client, files.paper
     assert (await client.post("/files/new", json={"path": "sec/intro.tex"})).status == 200
     assert (await client.post("/files/new", json={"path": "sec/intro.tex"})).status == 409
     assert (await client.post("/files/rename", json={"from": "sec/intro.tex", "to": "intro.tex"})).status == 200
     assert (paper / "intro.tex").is_file()
-    assert (await client.post("/files/rename", json={"from": "fig", "to": "fig/inner"})).status == 400
     deleted = await (await client.post("/files/delete", json={"path": "fig"})).json()
     assert not (paper / "fig").exists() and (paper / deleted["trash"] / "a.png").is_file()
-    (paper / "gone.tex").write_text("x", encoding="utf-8")
-    assert (await (await client.post("/files/delete", json={"path": "gone.tex", "permanent": True})).json()) == {
-        "deleted": "gone.tex"}
-    assert not (paper / "gone.tex").exists() and not list((paper / ".tex-mcp-web" / "trash").rglob("gone.tex"))
-    # A link goes, and what it points to stays.
-    (paper / "outside").symlink_to(tmp_path / "secret.txt")
-    assert (await client.post("/files/delete", json={"path": "outside"})).status == 200
-    assert not (paper / "outside").is_symlink() and (tmp_path / "secret.txt").is_file()
+    deleted = await (await client.post("/files/delete", json={"path": "intro.tex", "permanent": True})).json()
+    assert not (paper / "intro.tex").exists() and (paper / deleted["trash"]).is_file()
 
 
 async def test_an_upload_keeps_a_dropped_folder_and_replaces_only_when_asked(files):
-    client, paper = files
-    form = aiohttp.FormData()
-    form.add_field("dir", "")
-    form.add_field("path", "figs/b.png")
-    form.add_field("file", b"one", filename="b.png")
-    assert (await client.post("/files/upload", data=form)).status == 200
+    """A dropped folder's files keep their paths in it, and a name already there is replaced only
+    when the upload asks to."""
+    client, paper = files.client, files.paper
+    assert (await client.post("/files/upload", data=upload("", ("figs/b.png", b"one")))).status == 200
     assert (paper / "figs" / "b.png").read_bytes() == b"one"
-    again = aiohttp.FormData()
-    again.add_field("dir", "figs")
-    again.add_field("file", b"two", filename="b.png")
-    assert (await client.post("/files/upload", data=again)).status == 409
-    replace = aiohttp.FormData()
-    replace.add_field("dir", "figs")
-    replace.add_field("replace", "1")
-    replace.add_field("file", b"two", filename="b.png")
-    assert (await client.post("/files/upload", data=replace)).status == 200
+    assert (await client.post("/files/upload", data=upload("figs", ("b.png", b"two")))).status == 409
+    assert (await client.post("/files/upload", data=upload("figs", ("b.png", b"two"), replace=True))).status == 200
     assert (paper / "figs" / "b.png").read_bytes() == b"two"
 
 
+async def test_a_dropped_folder_saves_the_papers_files_and_names_those_it_leaves_out(files):
+    """A folder dragged from a Mac carries a .DS_Store in each folder, and notes of other kinds.
+    Those are left out and named in the answer, the paper's files in it are saved, no folder is
+    made for what is left out, and the other pages hear of the change."""
+    client, paper = files.client, files.paper
+    answer = await client.post("/files/upload", data=upload(
+        "", ("plots/.DS_Store", b"mac"), ("plots/a.png", b"a"), ("plots/raw/.DS_Store", b"mac"),
+        ("plots/raw/notes.md", b"n"), ("plots/b.pdf", b"b")))
+    assert answer.status == 200
+    assert await answer.json() == {"saved": ["plots/a.png", "plots/b.pdf"],
+                                   "skipped": ["plots/.DS_Store", "plots/raw/.DS_Store", "plots/raw/notes.md"]}
+    assert sorted(path.name for path in (paper / "plots").iterdir()) == ["a.png", "b.pdf"]
+    assert {"type": "files_changed"} in files.told
+
+
+async def test_an_upload_that_fails_halfway_keeps_what_it_saved_and_says_so(files, monkeypatch):
+    """A file too large ends the upload. What was saved before it stays and the other pages hear
+    of it, and the part of the large file already written leaves nothing behind."""
+    client, paper = files.client, files.paper
+    monkeypatch.setattr(files_panel, "MAX_UPLOAD", 10)
+    answer = await client.post("/files/upload", data=upload("", ("a.png", b"small"), ("b.png", b"far too large")))
+    assert answer.status == 413
+    assert (paper / "a.png").read_bytes() == b"small" and not (paper / "b.png").exists()
+    assert not [path.name for path in paper.iterdir() if path.name.endswith(".upload")]
+    assert {"type": "files_changed"} in files.told
+
+
+@pytest.mark.parametrize("way", ["overleaf_hand", "overleaf_sync"])
+async def test_a_folder_synced_with_overleaf_by_hand_or_live_keeps_its_names(files, way):
+    """While the files sync with Overleaf by hand or live, the list says that rename and move are
+    off and why, and a rename is refused with that sentence: Overleaf would take it for a delete
+    and a new file. Upload, new and delete go on."""
+    client, paper = files.client, files.paper
+    setattr(files.server, way, SimpleNamespace(stop=AsyncMock()))
+    data = await (await client.get("/files")).json()
+    assert "Overleaf" in data["rename_off"]
+    refused = await client.post("/files/rename", json={"from": "style.sty", "to": "fig/style.sty"})
+    assert refused.status == 409 and await refused.text() == data["rename_off"]
+    assert (paper / "style.sty").is_file()
+    assert (await client.post("/files/new", json={"path": "new.tex"})).status == 200
+    assert (await client.post("/files/upload", data=upload("", ("b.png", b"b")))).status == 200
+    assert (await client.post("/files/delete", json={"path": "new.tex"})).status == 200
+
+
+@pytest.mark.parametrize("name", ["main.tex", "tex/paper.tex", "a #b.tex", "[a].tex", "&a.tex"])
+async def test_the_main_file_renamed_or_moved_is_named_in_the_settings_and_built(files, name):
+    """Renaming or moving the main file writes its new name into the paper's settings, exactly as
+    it is, whatever marks it holds, keeps the rest of the settings as they were, and builds the
+    paper from it."""
+    client, paper = files.client, files.paper
+    (paper / ".tex-mcp-web.yaml").write_text("# Kept as it was.\nmain: paper.tex\n", encoding="utf-8")
+    assert (await client.post("/files/rename", json={"from": "paper.tex", "to": name})).status == 200
+    assert (paper / name).is_file()
+    assert load_config(paper / ".tex-mcp-web.yaml").main == name
+    assert (paper / ".tex-mcp-web.yaml").read_text(encoding="utf-8").startswith("# Kept as it was.\n")
+    assert files.server.config.main == name
+    files.server.do_compile.assert_awaited()
+
+
+async def test_a_folder_renamed_with_the_main_file_in_it_names_its_new_place(files):
+    """The main file in a folder that is renamed is named at the folder's new place."""
+    main_in_folder(files)
+    assert (await files.client.post("/files/rename", json={"from": "tex", "to": "src"})).status == 200
+    assert yaml.safe_load((files.paper / ".tex-mcp-web.yaml").read_text(encoding="utf-8")) == {"main": "src/paper.tex"}
+    assert files.server.config.main == "src/paper.tex"
+
+
+@pytest.mark.parametrize("name", ["paper.tex\nport: 1.tex", "paper .tex", "paper\t.tex"])
+async def test_a_name_with_a_line_break_or_a_control_character_is_none_of_the_papers(files, name):
+    """A name holding a line break or another control character cannot be made, uploaded or given
+    by a rename, so it never reaches the settings as lines of its own."""
+    client, paper = files.client, files.paper
+    assert (await client.post("/files/rename", json={"from": "paper.tex", "to": name})).status == 403
+    assert (await client.post("/files/new", json={"path": name})).status == 403
+    assert (await (await client.post("/files/upload", data=upload("", (name, b"x")))).json())["skipped"] == [name]
+    assert (paper / ".tex-mcp-web.yaml").read_text(encoding="utf-8") == "main: paper.tex\n"
+
+
+@pytest.mark.parametrize("holder", ["the file", "its folder"])
+async def test_the_main_file_is_not_deleted(files, holder):
+    """The main file, or a folder holding it, is not deleted, and the answer says why."""
+    path = "paper.tex"
+    if holder == "its folder":
+        main_in_folder(files)
+        path = "tex"
+    refused = await files.client.post("/files/delete", json={"path": path})
+    assert refused.status == 409 and "main file" in await refused.text()
+    assert (files.paper / files.server.config.main).is_file()
+
+
 def test_the_trash_is_emptied_of_what_is_older_than_a_week(tmp_path):
+    """What was deleted more than seven days ago leaves the trash when the server starts."""
     import os
     import time
 
@@ -94,5 +273,18 @@ def test_the_trash_is_emptied_of_what_is_older_than_a_week(tmp_path):
     now = time.time()
     os.utime(old, (now - 8 * 86400, now - 8 * 86400))
     os.utime(recent, (now - 6 * 86400, now - 6 * 86400))
-    FilesPanel(paper)
+    (paper / ".tex-mcp-web.yaml").write_text("main: paper.tex\n", encoding="utf-8")
+    TexMcpWebServer(load_config(paper / ".tex-mcp-web.yaml"))
     assert not old.exists() and (recent / "a.tex").is_file()
+
+
+def test_the_settings_read_back_a_value_set_in_them_as_it_was_given(tmp_path):
+    """A value with # or : in it, or one YAML would read as a list, an alias or true, is written
+    quoted, so the settings read back what was set. A plain one stays plain."""
+    path = tmp_path / ".tex-mcp-web.yaml"
+    path.write_text("main: paper.tex\n", encoding="utf-8")
+    for value in ["a #b.tex", "a: b.tex", "[a].tex", "*a.tex", "'a'.tex", "true", "논문.tex"]:
+        _set_config_keys(path, {"main": value})
+        assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"main": value}
+    _set_config_keys(path, {"main": "paper.tex"})
+    assert path.read_text(encoding="utf-8") == "main: paper.tex\n"

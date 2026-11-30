@@ -395,8 +395,8 @@ button {
 }
 #files-panel.drop-here { outline: 2px dashed var(--accent); outline-offset: -4px; }
 #files-btn.active { background: var(--accent-soft); }
-/* The tree, drawn as tmux-mobile's file browser draws its own: chevrons, outline icons by kind,
-   sizes on the right and guide lines down each open folder. */
+/* The tree: a chevron before each folder, an outline icon for each kind of file, sizes on the
+   right, and a guide line down each open folder to its rows. */
 #files-panel { --files-line: color-mix(in srgb, var(--fg-dim) 32%, transparent); --files-folder: #5b7992;
   --files-code: #75648b; --files-table: #537766; --files-pdf: #99645d; --files-markdown: #887449; }
 :root[data-theme="dark"] #files-panel { --files-folder: #9ab0c5; --files-code: #b3a4c7; --files-table: #a2bdb3; --files-pdf: #c2a29b; --files-markdown: #c7bc9c; }
@@ -413,7 +413,7 @@ button {
 .files-row.drop-here { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .files-toggle { display: grid; place-items: center; flex: none; width: 18px; min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--fg-dim); }
 .files-toggle svg { width: 11px; height: 11px; transition: transform 100ms ease; }
-.files-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.files-node[aria-expanded="true"] > .files-row > .files-toggle svg { transform: rotate(90deg); }
 .files-spacer { width: 18px; flex: none; }
 .files-entry { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 26px; gap: 5px; padding: 2px 2px 2px 0; border: 0; background: transparent; color: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .files-icon { flex: none; display: grid; place-items: center; width: 18px; height: 20px; color: var(--fg-dim); }
@@ -429,7 +429,11 @@ button {
 .files-link { font-size: 10px; color: var(--fg-dim); margin-left: -3px; }
 .files-size { flex: none; margin-left: auto; padding-left: 4px; font-size: 9px; color: var(--fg-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .files-more { flex: none; display: grid; place-items: center; width: 24px; min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--fg-dim); font-size: 16px; line-height: 1; opacity: 0; }
-.files-head .files-more, .files-row:hover > .files-more, .files-row:focus-within > .files-more { opacity: 1; }
+.files-head .files-more, .files-row:hover > .files-more, .files-node:focus-visible > .files-row > .files-more { opacity: 1; }
+/* The row the keys are on is ringed, not the folder's rows under it. */
+.files-node:focus { outline: none; }
+.files-node:focus-visible > .files-row { outline: 2px solid var(--accent); outline-offset: -2px; }
+.files-status { margin: 0 6px 6px; font-size: 10px; color: var(--fg-dim); }
 .files-children { position: relative; margin-left: 9px; padding-left: 7px; }
 .files-children > .files-node::before { content: ""; position: absolute; left: -7px; top: 0; bottom: 0; border-left: 1px solid var(--files-line); pointer-events: none; }
 .files-children > .files-node:last-child::before { bottom: auto; height: 13px; }

@@ -2775,6 +2775,286 @@ def test_on_a_narrow_or_upright_screen_the_files_lie_over_the_workspace_and_go_o
         shared.stop()
 
 
+# The keys the file panel's tests press, as WebDriver names them.
+ARROW_LEFT, ARROW_UP, ARROW_RIGHT, ARROW_DOWN = "", "", "", ""
+DELETE, F2, F10 = "", "", ""
+# Where the keys are in the file panel: the row focused and the rows Tab reaches and the tree
+# marks selected, each by its path, and each row shown with whether it is open.
+TREE_KEYS = '''const rows = [...document.querySelectorAll('#files-tree [role="treeitem"]')];
+return {focus: document.activeElement.dataset?.path ?? document.activeElement.textContent,
+  tabbable: rows.filter((row) => row.tabIndex === 0).map((row) => row.dataset.path),
+  selected: rows.filter((row) => row.getAttribute("aria-selected") === "true").map((row) => row.dataset.path),
+  rows: rows.map((row) => [row.dataset.path, row.getAttribute("aria-expanded")])};'''
+FILE_MENU = 'return [...document.querySelectorAll(".files-menu [role=menuitem]")].map((item) => item.textContent)'
+
+
+def press(browser, *keys: str) -> None:
+    """Each key pressed and let go in turn, as by a keyboard."""
+    actions = browser.actions("key", "keyboard")
+    for key in keys:
+        actions.key_down(key).key_up(key)
+    actions.perform()
+
+
+@needs_browser
+def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path) -> None:
+    """In the file panel the arrows move from row to row, right opens a folder and goes into it,
+    left goes back to the folder and closes it, Enter opens a file, F2 renames and Delete
+    deletes. Shift+F10 opens the row's menu with the keys in it, the arrows move through its
+    items and Escape gives the keys back to the row. One row at a time is reached by Tab and
+    marked selected, and the ⋯ at the top opens its menu from the keys too."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    state = lambda: browser.execute_script(TREE_KEYS)
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        # The paper's PDF, its build's other files and its settings are not listed.
+        assert state()["rows"] == [["sections", "false"], ["paper.tex", None]]
+        browser.execute_script('document.querySelector(\'#files-tree [tabindex="0"]\').focus()')
+        now = state()
+        assert now["focus"] == "sections" and now["tabbable"] == now["selected"] == ["sections"]
+
+        press(browser, ARROW_DOWN)
+        assert state()["focus"] == "paper.tex" and state()["tabbable"] == state()["selected"] == ["paper.tex"]
+        press(browser, ARROW_UP, ARROW_RIGHT)
+        wait_until(lambda: state()["rows"] == [["sections", "true"], ["sections/intro.tex", None], ["paper.tex", None]])
+        assert state()["focus"] == "sections"
+        press(browser, ARROW_RIGHT)
+        assert state()["focus"] == "sections/intro.tex"
+        press(browser, ARROW_LEFT)
+        assert state()["focus"] == "sections"
+        press(browser, ARROW_LEFT)
+        wait_until(lambda: state()["rows"] == [["sections", "false"], ["paper.tex", None]])
+        assert state()["focus"] == "sections" and state()["tabbable"] == ["sections"]
+
+        # Enter opens a file in the editor.
+        press(browser, ARROW_RIGHT, ARROW_RIGHT, chrome.ENTER)
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").value')
+                   == "sections/intro.tex")
+        browser.execute_script('document.querySelector(\'#files-tree [tabindex="0"]\').focus()')
+        assert state()["focus"] == "sections/intro.tex"
+
+        # F2 renames, and the keys stay on the row under its new name.
+        browser.execute_script('window.prompt = () => "sections/renamed.tex";')
+        press(browser, F2)
+        wait_until(lambda: (tmp_path / "sections" / "renamed.tex").is_file())
+        wait_until(lambda: state()["focus"] == "sections/renamed.tex")
+        # Delete asks, and goes on to the folder the row was in.
+        browser.execute_script('window.asked = []; window.confirm = (words) => window.asked.push(words) > 0;')
+        press(browser, DELETE)
+        wait_until(lambda: not (tmp_path / "sections" / "renamed.tex").exists())
+        assert list((tmp_path / ".tex-mcp-web" / "trash").rglob("renamed.tex"))
+        assert len(browser.execute_script("return window.asked")) == 1
+        wait_until(lambda: state()["focus"] == "sections")
+
+        # Shift+F10 opens the row's menu, with no delete for good in it.
+        press(browser, ARROW_DOWN)
+        browser.actions("key", "keyboard").key_down(chrome.SHIFT).key_down(F10).key_up(F10) \
+            .key_up(chrome.SHIFT).perform()
+        assert browser.execute_script(FILE_MENU) == ["Rename…", "Download", "Delete"]
+        assert browser.execute_script("return document.activeElement.textContent") == "Rename…"
+        press(browser, ARROW_DOWN)
+        assert browser.execute_script("return document.activeElement.textContent") == "Download"
+        press(browser, ARROW_UP, ARROW_UP)
+        assert browser.execute_script("return document.activeElement.textContent") == "Delete"
+        press(browser, chrome.ESCAPE)
+        assert browser.execute_script(FILE_MENU) == [] and state()["focus"] == "paper.tex"
+
+        # The ⋯ at the top, pressed from the keys, gives its menu the keys and takes them back.
+        browser.execute_script('document.querySelector("#files-root-more").focus()')
+        press(browser, chrome.ENTER)
+        assert browser.execute_script("return document.activeElement.textContent") == "New file…"
+        press(browser, chrome.ESCAPE)
+        assert browser.execute_script(FILE_MENU) == []
+        assert browser.execute_script("return document.activeElement.id") == "files-root-more"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_unsaved_edits_are_asked_about_once_before_another_file_opens_or_theirs_goes(tmp_path: Path) -> None:
+    """With unsaved edits in the editor, choosing another file asks first, and No keeps the edits
+    and opens nothing else, in no new tab either. Deleting the file the edits are to asks first
+    too, and Yes deletes it and shows the main file without asking a second time. Renaming the
+    main file with unsaved edits asks once as well, names it anew in the settings, builds the
+    paper from it and shows it in the editor and the list."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    shown = lambda: browser.execute_script('return document.querySelector("#source-file").value')
+    click = lambda selector: browser.execute_script(f"document.querySelector('{selector}').click()")
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        click("#files-btn")
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        click('#files-tree .files-entry[title="sections"]')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
+        click('#files-tree .files-entry[title="sections/intro.tex"]')
+        wait_until(lambda: shown() == "sections/intro.tex")
+        browser.execute_script('''const page = window.wrappedJSObject || window;
+          page.ace.edit("source-editor").insert("More. ");
+          page.asked = []; page.confirm = (words) => { page.asked.push(words); return false; };
+          page.opened = []; page.open = (...args) => { page.opened.push(args[0]); };''', sandbox=None)
+        wait_until(lambda: not browser.execute_script('return document.querySelector("#source-save-btn").disabled'))
+
+        click('#files-tree .files-entry[title="paper.tex"]')
+        wait_until(lambda: browser.execute_script("return window.asked.length") == 1)
+        time.sleep(0.3)
+        assert browser.execute_script("return window.asked") == ["Discard unsaved changes to sections/intro.tex?"]
+        assert browser.execute_script("return window.opened") == []
+        assert shown() == "sections/intro.tex"
+        assert "More. " in browser.execute_script('return (window.wrappedJSObject || window).ace.edit("source-editor").getValue()')
+
+        def delete_intro():
+            click('#files-tree .files-row[data-path="sections/intro.tex"] .files-more')
+            browser.execute_script('''[...document.querySelectorAll(".files-menu [role=menuitem]")]
+              .find((item) => item.textContent === "Delete").click()''')
+
+        delete_intro()
+        wait_until(lambda: browser.execute_script("return window.asked.length") == 2)
+        assert "unsaved changes to sections/intro.tex" in browser.execute_script("return window.asked[1]")
+        assert (tmp_path / "sections" / "intro.tex").is_file()
+        browser.execute_script("window.confirm = (words) => window.asked.push(words) > 0;")
+        delete_intro()
+        wait_until(lambda: not (tmp_path / "sections" / "intro.tex").exists())
+        wait_until(lambda: shown() == "paper.tex")
+        assert len(browser.execute_script("return window.asked")) == 3
+        assert browser.execute_script("return window.opened") == []
+
+        browser.execute_script('''const page = window.wrappedJSObject || window;
+          page.ace.edit("source-editor").insert("More. ");
+          page.prompt = () => "main.tex";''', sandbox=None)
+        wait_until(lambda: not browser.execute_script('return document.querySelector("#source-save-btn").disabled'))
+        browser.execute_script('document.querySelector(\'#files-tree [role="treeitem"][data-path="paper.tex"]\').focus()')
+        press(browser, F2)
+        wait_until(lambda: shown() == "main.tex" and browser.execute_script(FILES_LISTED.replace("sections", "main.tex")))
+        wait_until(lambda: (tmp_path / "main.pdf").is_file())
+        assert load_config(tmp_path / ".tex-mcp-web.yaml").main == "main.tex"
+        assert len(browser.execute_script("return window.asked")) == 4
+        assert "unsaved changes to paper.tex" in browser.execute_script("return window.asked[3]")
+        assert not (tmp_path / "paper.tex").exists() and shared.server.last_result.success
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_drop_says_how_many_files_it_left_out_and_the_list_shows_what_it_saved(tmp_path: Path) -> None:
+    """Files dropped on a folder that are none of the paper's are left out, and a line under the
+    search box says how many. What was saved before a name already there stopped the upload is
+    in the list too."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    drop = '''const transfer = new DataTransfer();
+      for (const [name, text] of arguments[0]) transfer.items.add(new File([text], name));
+      document.querySelector('#files-tree .files-row[data-path="sections"]').dispatchEvent(
+        new DragEvent("drop", {dataTransfer: transfer, bubbles: true, cancelable: true}));'''
+    listed = lambda path: browser.execute_script(
+        f'return document.querySelector(\'#files-tree .files-entry[title="{path}"]\') !== null')
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        browser.execute_script(drop, [[["a.png", "png"], [".DS_Store", "mac"]]])
+        wait_until(lambda: listed("sections/a.png"))
+        assert (tmp_path / "sections" / "a.png").read_bytes() == b"png"
+        assert not (tmp_path / "sections" / ".DS_Store").exists()
+        assert browser.execute_script('return document.querySelector("#files-status").textContent') \
+            == "Left out 1 file that is none of the paper's."
+
+        browser.execute_script("window.confirm = () => false;")
+        browser.execute_script(drop, [[["b.png", "png"], ["intro.tex", "again"]]])
+        wait_until(lambda: listed("sections/b.png"))
+        assert (tmp_path / "sections" / "intro.tex").read_text(encoding="utf-8") == "Intro.\n"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_folder_synced_with_overleaf_by_hand_offers_no_rename_or_move_until_it_is_disconnected(
+        tmp_path: Path, monkeypatch) -> None:
+    """In a folder whose files sync with Overleaf by hand, the file panel opened with the page
+    learns once the files follow Overleaf, and offers no Rename in a row's menu, no row to drag
+    onto a folder and no F2, which says why instead. Disconnected, it offers them again."""
+    import asyncio
+    import threading
+    from aiohttp.test_utils import TestServer
+    from tests.test_overleaf_sync import BODY, FIGURE, MAIN, PROJECT_ID, FakeOverleaf
+    from tex_mcp_web import overleaf
+
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    fake = FakeOverleaf()
+    site = TestServer(fake.app, loop=loop)
+    asyncio.run_coroutine_threadsafe(site.start_server(), loop).result(10)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
+    monkeypatch.delenv(overleaf.COOKIE_ENV, raising=False)
+    overleaf.save_cookie(fake.cookie)
+    (tmp_path / "tex").mkdir()
+    (tmp_path / "main.tex").write_text(MAIN, encoding="utf-8")
+    (tmp_path / "tex" / "body.tex").write_text(BODY, encoding="utf-8")
+    (tmp_path / "fig").mkdir()
+    (tmp_path / "fig" / "plot.png").write_bytes(FIGURE)
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: main.tex\nport: {port}\n"
+                           f"overleaf: http://127.0.0.1:{site.port}/project/{PROJECT_ID}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    draggable = lambda: browser.execute_script(
+        'return [...document.querySelectorAll("#files-tree .files-row")].map((row) => row.draggable)')
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.navigate(base)
+        # The panel opens with the page, and lists the files before the files follow Overleaf.
+        browser.execute_script('localStorage.setItem("texMcpFilesPanel", "1")')
+        browser.refresh()
+        wait_until(lambda: "is in sync with Overleaf" in browser.execute_script(
+            'return document.querySelector("#overleaf-git-state").textContent'), timeout=20)
+        wait_until(lambda: draggable() and not any(draggable()))
+        browser.execute_script('document.querySelector(\'#files-tree .files-row[data-path="main.tex"] .files-more\').click()')
+        assert browser.execute_script(FILE_MENU) == ["Download", "Delete"]
+        browser.execute_script('''window.prompted = 0; window.prompt = () => { window.prompted += 1; return null; };
+          document.querySelector('#files-tree [role="treeitem"][data-path="main.tex"]').focus();''')
+        press(browser, F2)
+        assert browser.execute_script("return window.prompted") == 0
+        assert "syncs with Overleaf" in browser.execute_script('return document.querySelector("#files-status").textContent')
+
+        browser.execute_script('window.confirm = () => true; document.querySelector("#settings-btn").click()')
+        browser.execute_script('document.querySelector("#overleaf-disconnect-btn").click()')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#overleaf-status").textContent')
+                   == "Disconnected.")
+        wait_until(lambda: draggable() and all(draggable()))
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+        asyncio.run_coroutine_threadsafe(site.close(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)
+
+
 @chrome.not_in_safari("no touch input or touch emulation in safaridriver")
 @needs_browser
 def test_a_finger_on_a_field_keeps_an_iphone_from_zooming_into_it(tmp_path: Path) -> None:

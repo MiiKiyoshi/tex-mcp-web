@@ -150,11 +150,15 @@ const sections = createSections({
   panel: reach(() => panel, "openCompose", "actionButton"),
 });
 
-// The paper's folder on the left; a source file opens in the editor beside the Preview.
+// The paper's files on the left; a source file opens in the editor beside the Preview.
 const files = createFiles({
   openSource: (file) => places.showInSource(file, 1),
-  refreshSources: () => {
-    if (source.started()) source.refreshFiles().catch((error) => console.error(error));
+  refreshSources: async () => {
+    if (source.started()) await source.refreshFiles().catch((error) => console.error(error));
+  },
+  unsaved: () => (source.started() && source.dirty() ? source.file() : null),
+  letGo: (path) => {
+    if (source.started()) source.letGo(path);
   },
   resized: () => requestAnimationFrame(() => {
     source.resize();
