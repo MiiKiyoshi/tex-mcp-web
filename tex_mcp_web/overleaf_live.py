@@ -94,6 +94,10 @@ class SessionRefused(Exception):
     """Overleaf refused the session cookie."""
 
 
+class _FilesChanged(Exception):
+    """The project's files changed on Overleaf, so the session joins again to read them."""
+
+
 # What Overleaf says when the project's files change: the session is begun again.
 _STRUCTURE = ("reciveNewDoc", "reciveNewFile", "reciveNewFolder", "reciveEntityRename", "reciveEntityMove",
               "removeEntity")
@@ -142,6 +146,9 @@ class LivePresence:
     # Seconds before each try to connect again after a lost connection, the last for every
     # try after it.
     RETRY_DELAYS: tuple[float, ...] = (2, 5, 15, 30, 60)
+    # How long the session waits before it joins again to read files that changed on Overleaf,
+    # so a run of changes, such as a Send that adds many files, is read about once a second.
+    REJOIN_PAUSE: float = 1.0
 
     def __init__(self, link: str, cookie: Callable[[], tuple[str, str] | None], changed: Callable[[], Any], *,
                  comments: Callable[[str, list], Any] = lambda name, args: None, sync: Any = None) -> None:
@@ -265,6 +272,13 @@ class LivePresence:
                 await self._session(cookie)
                 attempt = 0
                 message = "The connection to Overleaf closed."
+            except _FilesChanged:
+                # Nothing went wrong, so the page is told of no trouble and the wait is not the
+                # one a lost connection takes: the session joins again to read the files anew.
+                attempt = 0
+                self._set("connecting")
+                await asyncio.sleep(self.REJOIN_PAUSE)
+                continue
             except SessionRefused as error:
                 self._users.clear()
                 self._set("signed_out", f"Overleaf did not accept the cookie ({error}); paste a new one.")
@@ -363,7 +377,7 @@ class LivePresence:
         if name in ("forceDisconnect", "reconnectGracefully"):
             raise RuntimeError(f"Overleaf asked to reconnect ({name})")
         if name in _STRUCTURE:
-            raise RuntimeError("the project's files changed on Overleaf; joining again to read them")
+            raise _FilesChanged
         if name == "joinProjectResponse" and isinstance(first, dict):
             project = first.get("project") or {}
             self.project_name = str(project.get("name") or "")

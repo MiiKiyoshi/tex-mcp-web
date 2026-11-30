@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from tex_mcp_web import overleaf, overleaf_sync
 from tex_mcp_web import overleaf_ot as ot
 from tex_mcp_web.config import load_config
+from tex_mcp_web.overleaf_live import LivePresence
 from tex_mcp_web.server import TexMcpWebServer
 
 PROJECT_ID = "0123456789abcdef01234567"
@@ -1501,6 +1502,37 @@ async def test_by_hand_send_of_many_new_files_opens_overleafs_page_once(paper, o
             name.split("/")[1] for name in names]
         assert fake.page_loads == 1
         await wait_for(lambda: names[-1] in opened.server.overleaf_live.editor()[1].values(), timeout=10)
+    finally:
+        await opened.close()
+
+
+async def test_files_changed_on_overleaf_are_read_again_without_trouble(paper, overleaf_site, monkeypatch) -> None:
+    """A file added on Overleaf, as a Send's own upload is, has the session join the project
+    again to read its files. Nothing went wrong: the page is told of no trouble, and the session
+    is back without the wait a lost connection takes before it is tried again."""
+    monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (30,))
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        live = opened.server.overleaf_live
+        told, changed = [], live._changed
+
+        def tell() -> None:
+            told.append((live.status, live.message))
+            changed()
+
+        monkeypatch.setattr(live, "_changed", tell)
+        joined = fake.connections
+        for _ in range(3):
+            fake.replace("fig/plot.png", b"\x89PNG again " + bytes([fake.connections]))
+            await fake.broadcast("reciveNewFile", "f2", {})
+            await wait_for(lambda: fake.connections > joined and live.status == "live", timeout=5)
+            joined = fake.connections
+        assert {status for status, _ in told} <= {"connecting", "live"}
+        assert not any(message for _, message in told)
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["get"] == ["fig/plot.png"]
     finally:
         await opened.close()
 

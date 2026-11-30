@@ -54,6 +54,7 @@ def short_server_waits(monkeypatch):
     monkeypatch.setattr(TexMcpWebServer, "OVERLEAF_TRACKED_SETTLE", 0.01)
     # A connection the fake drops is made again at once.
     monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (0.05,))
+    monkeypatch.setattr(LivePresence, "REJOIN_PAUSE", 0.05)
     # What a test writes to the store or the folder itself is seen at once.
     monkeypatch.setattr(TexMcpWebServer, "COMMENT_STORE_POLL", 0.05)
     monkeypatch.setattr(overleaf_sync, "DISK_POLL", 0.05)
