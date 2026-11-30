@@ -1501,6 +1501,30 @@ async def test_by_hand_send_leaves_the_compiled_pdf_of_a_main_file_in_a_subfolde
         await opened.close()
 
 
+async def test_by_hand_send_leaves_what_a_build_left_though_the_project_holds_its_kind(paper, overleaf_site) -> None:
+    """A project that keeps a .bbl or a .log of its own does not make this build's .bbl and
+    .log new files of the paper: Send counts none of what a build leaves behind. A kind the
+    settings name in overleaf_add goes, since they ask for it."""
+    fake, link = overleaf_site
+    fake.uploads["refs.bbl"] = {"id": "u-bbl", "data": b"kept on Overleaf"}
+    fake.uploads["notes.log"] = {"id": "u-log", "data": b"kept on Overleaf"}
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        await opened.client.post("/overleaf/files/get")
+        for name in ("main.aux", "main.log", "main.bbl", "main.blg", "main.fls", "main.fdb_latexmk", "main.synctex.gz"):
+            (paper / name).write_bytes(b"left by a build")
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == []
+        config = paper / ".tex-mcp-web.yaml"
+        config.write_text(config.read_text(encoding="utf-8") + "overleaf_add: ['*.bbl']\n", encoding="utf-8")
+        await opened.server.apply_config()
+        now = await (await opened.client.post("/overleaf/files/read")).json()
+        assert now["send"] == ["main.bbl"]
+    finally:
+        await opened.close()
+
+
 async def test_by_hand_send_of_many_new_files_opens_overleafs_page_once(paper, overleaf_site) -> None:
     """Send uploads twenty new files into a folder made for them with the write token read once.
     Overleaf opens its editor's page for an account fifteen times a minute, so a Send that read

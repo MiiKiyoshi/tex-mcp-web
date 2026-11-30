@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Collection, Protocol
 
 from . import overleaf, overleaf_ot as ot
+from .watcher import is_build_leftover
 from .shared import shared_file
 
 logger = logging.getLogger(__name__)
@@ -231,9 +232,9 @@ class _Records:
 
     def _new_files(self, there: set[str], uploads: "Uploads | None") -> list[str]:
         """Files only here that go to the project: those matching the patterns, or of a kind
-        the project already holds, never the paper's compiled output, none just added and not
-        yet in the project's tree, and none Overleaf held and no longer does, which were
-        deleted there."""
+        the project already holds unless it is what a build leaves behind, never the paper's
+        compiled output, none just added and not yet in the project's tree, and none Overleaf
+        held and no longer does, which were deleted there."""
         patterns, never = self._adding()
         self._added -= there
         kinds = {Path(path).suffix for path in there if Path(path).suffix}
@@ -245,8 +246,11 @@ class _Records:
                     or relative in there or relative in recorded or relative in never or relative in self._added
                     or not file.is_file()):
                 continue
-            if file.suffix in kinds or any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(file.name, pattern)
-                                           for pattern in patterns):
+            # A project that keeps a .bbl or a .log does not make this build's own a file of
+            # the paper. One the patterns name goes, since the settings ask for it.
+            if ((file.suffix in kinds and not is_build_leftover(file))
+                    or any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(file.name, pattern)
+                           for pattern in patterns)):
                 found.append(relative)
         return sorted(found)
 
