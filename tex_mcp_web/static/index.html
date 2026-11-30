@@ -49,8 +49,6 @@
           <!-- The source translated, under the Preview or the editor: a check mark once a language
                is configured, and with none the pane all the same. -->
           <button id="translation-btn" type="button" role="menuitem">Translation…</button>
-          <!-- Whether Split shows the Preview beside the Source. -->
-          <button id="split-preview-btn" type="button" role="menuitemcheckbox" aria-checked="true">Preview in Split</button>
           <button id="help-btn" type="button" role="menuitem">Help (?)</button>
           <button id="download-pdf-btn" type="button" role="menuitem">Download PDF</button>
           <button id="settings-menu-btn" type="button" role="menuitem">Settings…</button>
@@ -277,12 +275,15 @@
     <!-- Theme, text size, the key that sends a comment, the key letters on a comment's buttons
          and where the editor holds its cursor, filled in by shared/settings.js. -->
     <div id="settings-look"></div>
-    <!-- Where the translation goes, set by dragging its box in a small picture of the panes,
-         as displays are arranged. Shown once a language is configured. -->
+    <!-- Where Split puts the translation. Shown once a language is configured. -->
     <div id="translation-place" hidden>
-      <h4>Layout</h4>
-      <div class="arrange" data-arrange="layout" role="group" aria-label="Where the panes stand"></div>
-      <p class="arrange-hint">Drag a box to a column's edge to give it a column of its own, or onto the upper or lower half of another box to stack it there. <button id="arrange-reset-btn" type="button">Reset</button></p>
+      <h4>Translation in Split</h4>
+      <div class="setting-choice" role="radiogroup" aria-label="Where Split puts the translation">
+        <button type="button" role="radio" data-place-choice="preview" aria-checked="true">Under the Preview</button>
+        <button type="button" role="radio" data-place-choice="source" aria-checked="false">Under the Source</button>
+        <button type="button" role="radio" data-place-choice="column" aria-checked="false">Beside the Source</button>
+        <button type="button" role="radio" data-place-choice="replace" aria-checked="false">In place of the Source</button>
+      </div>
     </div>
     <p id="overleaf-status" class="overleaf-status" role="status"></p>
     <div class="dialog-actions">

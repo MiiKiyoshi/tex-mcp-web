@@ -363,10 +363,9 @@ button {
   min-height: 0;
 }
 .layout.sidebar-collapsed { grid-template-columns: 1fr; }
-/* The file panel on the left, when the folder button opens it. */
+/* The file panel, when the folder button opens it: on a wide screen a column of its own at the
+   left, the workspace and the comment panel beside it as they were. */
 #files-panel { display: none; }
-.layout.files-open { grid-template-columns: 240px minmax(0, 1fr) min(var(--tex-mcp-sidebar-width, 380px), 70vw); }
-.layout.files-open.sidebar-collapsed { grid-template-columns: 240px minmax(0, 1fr); }
 .layout.files-open #files-panel {
   display: flex;
   flex-direction: column;
@@ -374,6 +373,25 @@ button {
   border-right: 1px solid var(--border);
   background: var(--bg-elev);
   font-size: var(--text-small);
+}
+@media (width > 950px) and (orientation: landscape) {
+  .layout.files-open { grid-template-columns: 240px minmax(0, 1fr) min(var(--tex-mcp-sidebar-width, 380px), 70vw); }
+  .layout.files-open.sidebar-collapsed { grid-template-columns: 240px minmax(0, 1fr); }
+}
+/* Where the workspace stacks its panes (950px, as page/workspace.js reads it) or the comment
+   panel goes under it, the file panel lies over the workspace's left side instead, out of the
+   grid, so the layout keeps its tracks. Choosing a file closes it (page/files.js). */
+@media (max-width: 950px), (orientation: portrait) {
+  .layout.files-open { position: relative; }
+  .layout.files-open #files-panel {
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: 240px;
+    max-width: 85%;
+    box-shadow: 4px 0 14px rgba(0, 0, 0, 0.18);
+  }
 }
 #files-panel.drop-here { outline: 2px dashed var(--accent); outline-offset: -4px; }
 #files-btn.active { background: var(--accent-soft); }
@@ -534,29 +552,6 @@ button {
 #translation-tool { font-size: var(--text-fine); color: var(--fg-dim); }
 #translation-font-smaller-btn { margin-left: auto; }
 .translation-head button { flex: none; padding: 0.15rem 0.3rem; }
-/* The picture of the panes in Settings, whose Translation box is dragged into place. */
-.arrange { position: relative; width: 240px; height: 132px; margin: 0.3rem 0 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); touch-action: none; }
-.arrange-box { position: absolute; display: flex; align-items: center; justify-content: center; text-align: center; box-sizing: border-box; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); font-size: var(--text-fine); color: var(--fg-dim); user-select: none; }
-.arrange-box.translation { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--fg); cursor: grab; z-index: 2; }
-.arrange-box.translation:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.arrange-box.translation.dragging { cursor: grabbing; opacity: 0.85; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
-.arrange-box.target { border: 2px dashed var(--accent); background: transparent; z-index: 1; }
-/* The wide layout of arrangement.js: the panes are the page's grid items, the workspace only
-   their box, and grips between columns and stacked panes. */
-.layout.arranged #workspace { display: contents; }
-.layout.arranged #sidebar-width-grip { display: none; }
-.layout.arranged #sidebar { border-left: 0; }
-.layout.arranged #files-panel { border-right: 0; }
-.arranged-grip { display: flex; align-items: center; justify-content: center; background: var(--bg); cursor: col-resize; touch-action: none; }
-.arranged-grip.row { cursor: row-resize; }
-.arranged-grip::after { content: ""; width: 2px; height: 32px; border-radius: 2px; background: var(--border); }
-.arranged-grip.row::after { width: 32px; height: 2px; }
-.arranged-grip:hover::after { background: var(--accent); }
-.arrange { width: 320px; height: 150px; }
-.arrange-pane { cursor: grab; }
-.arrange-pane.dragging { cursor: grabbing; z-index: 3; opacity: 0.85; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
-#arrange-reset-btn { margin-left: 0.3rem; font-size: var(--text-fine); }
-.arrange-hint { margin: 0 0 0.4rem; color: var(--fg-dim); font-size: var(--text-fine); }
 #translation-body {
   flex: 1;
   min-height: 0;

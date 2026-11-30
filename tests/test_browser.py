@@ -2607,6 +2607,174 @@ def test_the_panels_left_edge_sets_its_width_and_keeps_it(tmp_path: Path) -> Non
         shared.stop()
 
 
+def paper_with_files(tmp_path: Path) -> SharedProjectServer:
+    """A built paper with a folder of its own beside it, as the file panel lists it."""
+    import pymupdf
+
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    (tmp_path / "sections").mkdir()
+    (tmp_path / "sections" / "intro.tex").write_text("Intro.\n", encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {available_port()}\n", encoding="utf-8")
+    return SharedProjectServer(load_config(config_path))
+
+
+# The boxes of the file panel, the workspace and the comment panel as [left, top, width, height],
+# with whether the file panel is open.
+LAYOUT_BOXES = '''const box = (selector) => {
+  const r = document.querySelector(selector).getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height].map(Math.round);
+};
+return {open: document.querySelector(".layout").classList.contains("files-open"),
+  pressed: document.querySelector("#files-btn").getAttribute("aria-pressed"),
+  files: box("#files-panel"), workspace: box("#workspace"), sidebar: box("#sidebar")};'''
+FILES_LISTED = 'return document.querySelector(\'#files-tree .files-entry[title="sections"]\') !== null'
+
+
+@needs_browser
+def test_the_folder_button_opens_the_files_beside_the_workspace_and_the_comments_keep_their_width(
+        tmp_path: Path) -> None:
+    """On a wide screen the folder button in the top bar opens the paper's files as a column at
+    the left. The workspace gives up the room, the Preview fits its narrower pane and Split's grip
+    still parts the panes, while the comment panel keeps the width it was given and the edge that
+    sets it. The button closes the column and gives the workspace its room back."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('localStorage.setItem("texMcpSidebarWidth", "500")')
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["sidebar"][2] == 500)
+        closed = browser.execute_script(LAYOUT_BOXES)
+        assert closed["open"] is False and closed["pressed"] == "false" and closed["files"][2] == 0
+        assert closed["workspace"][:3] == [0, closed["workspace"][1], 1000]
+
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        opened = browser.execute_script(LAYOUT_BOXES)
+        assert opened["open"] is True and opened["pressed"] == "true"
+        assert opened["files"][0] == 0 and opened["files"][2] == 240
+        assert opened["workspace"][0] == 240 and opened["workspace"][2] == 760
+        assert opened["sidebar"] == closed["sidebar"]
+        assert browser.execute_script(
+            'return getComputedStyle(document.querySelector("#sidebar-width-grip")).display') != "none"
+        # The Preview's page fits the narrower pane.
+        wait_until(lambda: browser.execute_script(f'''{PREVIEW_PAGE}
+          const pane = document.querySelector("#pdf-pane").getBoundingClientRect();
+          return rect !== undefined && rect.left >= pane.left - 1 && rect.right <= pane.right + 1;'''))
+
+        # Split's grip parts the Preview and the Source within the workspace.
+        browser.execute_script('document.querySelector("[data-view=split]").click()')
+        wait_until(lambda: browser.execute_script(
+            'return getComputedStyle(document.querySelector("#source-pane")).display') != "none")
+        grip = browser.execute_script('''
+          const r = document.querySelector("#split-grip").getBoundingClientRect();
+          return {x: r.x + r.width / 2, y: r.y + r.height / 2,
+            before: document.querySelector("#pdf-pane").getBoundingClientRect().width};''')
+        browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
+            .pointer_move(round(grip["x"]), round(grip["y"])).pointer_down() \
+            .pointer_move(round(grip["x"] - 100), round(grip["y"]), duration=300).pointer_up().perform()
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#pdf-pane").getBoundingClientRect().width') < grip["before"] - 80)
+        assert round(browser.execute_script('return document.querySelector("#pdf-pane").getBoundingClientRect().left')) == 240
+
+        # The comment panel's edge still sets its width, and the workspace gives the room.
+        browser.execute_script('document.querySelector("#sidebar-width-grip").dispatchEvent('
+                               'new KeyboardEvent("keydown", {key: "ArrowLeft", bubbles: true, cancelable: true}))')
+        widened = browser.execute_script(LAYOUT_BOXES)
+        assert widened["sidebar"][2] == 540 and widened["files"][2] == 240 and widened["workspace"][2] == 720
+
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["files"][2] == 0)
+        again = browser.execute_script(LAYOUT_BOXES)
+        assert again["open"] is False and again["pressed"] == "false"
+        assert again["workspace"][0] == 0 and again["workspace"][2] == 960 and again["sidebar"][2] == 540
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_on_a_narrow_or_upright_screen_the_files_lie_over_the_workspace_and_go_once_a_file_is_chosen(
+        tmp_path: Path) -> None:
+    """Where the workspace stacks its panes, the open file panel lies over the workspace's left
+    side and takes no room: at 900px wide the comment panel stays beside the workspace, and on a
+    phone under it, each where it is with the panel closed. On a phone the panel comes back over
+    the workspace after a reload, and choosing a file opens it and closes the panel."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+
+        def toggled():
+            """The boxes with the panel open, and with it closed by the button and opened again."""
+            opened = browser.execute_script(LAYOUT_BOXES)
+            browser.execute_script('document.querySelector("#files-btn").click()')
+            closed = browser.execute_script(LAYOUT_BOXES)
+            browser.execute_script('document.querySelector("#files-btn").click()')
+            assert browser.execute_script(LAYOUT_BOXES) == opened
+            return opened, closed
+
+        def over_workspace(opened):
+            """The panel's box is the left of the workspace's, as tall as it, and drawn on top."""
+            files, workspace = opened["files"], opened["workspace"]
+            assert opened["open"] is True and files[2] == 240
+            assert [files[0], files[1], files[3]] == [workspace[0], workspace[1], workspace[3]]
+            assert browser.execute_script('''const r = document.querySelector("#files-panel").getBoundingClientRect();
+              return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest("#files-panel") !== null''')
+
+        # 900px wide: the panes stack, and the comment panel stays beside them.
+        browser.set_window_rect(x=0, y=0, width=900, height=700)
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["workspace"][0] == 0)
+        opened, closed = toggled()
+        over_workspace(opened)
+        assert opened["workspace"] == closed["workspace"] and opened["sidebar"] == closed["sidebar"]
+        assert opened["sidebar"][0] == opened["workspace"][2]
+
+        # A phone: the comment panel goes under the workspace, both the window's width.
+        browser.set_window_rect(x=0, y=0, width=500, height=900)
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["sidebar"][0] == 0)
+        opened, closed = toggled()
+        over_workspace(opened)
+        assert opened["workspace"] == closed["workspace"] and opened["sidebar"] == closed["sidebar"]
+        assert opened["workspace"][2] == opened["sidebar"][2] == browser.execute_script("return innerWidth")
+        assert opened["sidebar"][1] >= opened["workspace"][1] + opened["workspace"][3]
+
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES) == opened)
+        over_workspace(browser.execute_script(LAYOUT_BOXES))
+
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="paper.tex"]\').click()')
+        wait_until(lambda: browser.execute_script('''
+          const page = window.wrappedJSObject || window;
+          return page.ace?.edit("source-editor").getValue().includes("Hello world.");'''))
+        chosen = browser.execute_script(LAYOUT_BOXES)
+        assert chosen["open"] is False and chosen["pressed"] == "false" and chosen["files"][2] == 0
+        assert chosen["workspace"] == closed["workspace"] and chosen["sidebar"] == closed["sidebar"]
+        assert browser.execute_script('return localStorage.getItem("texMcpFilesPanel")') == "0"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 @chrome.not_in_safari("no touch input or touch emulation in safaridriver")
 @needs_browser
 def test_a_finger_on_a_field_keeps_an_iphone_from_zooming_into_it(tmp_path: Path) -> None:

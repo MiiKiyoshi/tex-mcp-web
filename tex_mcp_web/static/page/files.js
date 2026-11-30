@@ -1,6 +1,8 @@
 // The file panel on the left: the paper's folder as a tree, opened by the folder button in the
-// top bar. A source file opens in the editor, an image in a preview over the page, and any
-// other file in a tab of its own. Each row's ⋯ (or a right click) renames, moves to the trash, deletes for good or
+// top bar, which the browser keeps open or closed for next time. On a wide screen the panel is a
+// column of its own. On a narrow or upright one style.css lays it over the workspace, and it
+// closes once a file is chosen. A source file opens in the editor, an image in a preview over
+// the page, and any other file in a tab of its own. Each row's ⋯ (or a right click) renames, moves to the trash, deletes for good or
 // downloads it, and the head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
 // computer upload into the folder they land on, and a row dragged onto a folder moves there.
 //
@@ -184,6 +186,7 @@ export function createFiles({ openSource, refreshSources, resized }) {
       render();
       return;
     }
+    if (overWorkspace()) setOpen(false);
     if (SOURCE_TYPES.test(entry.path)) {
       try {
         if (await openSource(entry.path)) return;
@@ -393,6 +396,11 @@ export function createFiles({ openSource, refreshSources, resized }) {
   }
 
   // ----- the panel -----
+
+  // Whether the panel lies over the workspace, as style.css places it on a narrow or upright screen.
+  function overWorkspace() {
+    return getComputedStyle($("#files-panel")).position === "absolute";
+  }
 
   function setOpen(open) {
     $(".layout").classList.toggle("files-open", open);

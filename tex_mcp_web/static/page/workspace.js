@@ -14,13 +14,10 @@
 // split stacked above the panel.
 
 import { $, $$ } from "../shared/dom.js";
-import { createArrangement } from "./arrangement.js";
 
 const WORKSPACE_PANES = { preview: "#pdf-pane", source: "#source-pane", translation: "#translation-pane" };
 const WORKSPACE_GRIPS = { split: "#split-grip", tgrip: "#translation-grip" };
 const TRANSLATION_PLACES = ["preview", "source", "column", "replace"];
-// Where the translation goes outside a Split with the Preview, chosen in Settings.
-const TRANSLATION_DOCKS = ["bottom", "left", "right"];
 
 function stackLayout(node) {
   return typeof node === "string" ? node : ["col", stackLayout(node[1]), stackLayout(node[2]), node[3]];
@@ -53,39 +50,17 @@ function translationKept() {
   try { return localStorage.getItem("texMcpTranslation") === "1"; } catch { return false; }
 }
 
-function splitPreviewKept() {
-  try { return localStorage.getItem("texMcpSplitPreview") !== "0"; } catch { return true; }
-}
-
 export function createWorkspace({ source, pdf }) {
   // The view shown, whether the translation's pane shows, and how a split stacked above the panel
   // is held (attachWorkspaceLayout).
-  const state = { view: "pdf", translation: translationKept(), preview: splitPreviewKept(), split: null };
+  const state = { view: "pdf", translation: translationKept(), split: null };
   const stackedWorkspace = matchMedia("(max-width: 950px)");
-  const workspaceLayout = { place: "preview", dock: "bottom", split: 0.5, shares: {}, tree: "preview" };
-
-  // Whether the translation goes where Settings docks it: every view but a Split that shows
-  // the Preview, which has places of its own.
-  function docked() {
-    return state.view !== "split" || !state.preview;
-  }
-
-  function dockedBeside(pane) {
-    switch (workspaceLayout.dock) {
-      case "left": return ["row", "translation", pane, "tgrip"];
-      case "right": return ["row", pane, "translation", "tgrip"];
-      default: return ["col", pane, "translation", "tgrip"];
-    }
-  }
+  const workspaceLayout = { place: "preview", split: 0.5, shares: {}, tree: "preview" };
 
   function layoutTree() {
     const translated = state.translation;
-    if (state.view === "pdf") return translated ? dockedBeside("preview") : "preview";
-    if (docked()) {
-      if (!translated) return "source";
-      if (state.view === "split" && workspaceLayout.place === "replace") return "translation";
-      return dockedBeside("source");
-    }
+    if (state.view === "pdf") return translated ? ["col", "preview", "translation", "tgrip"] : "preview";
+    if (state.view === "source") return translated ? ["col", "source", "translation", "tgrip"] : "source";
     if (!translated) return ["row", "preview", "source", "split"];
     switch (workspaceLayout.place) {
       case "source": return ["row", "preview", ["col", "source", "translation", "tgrip"], "split"];
@@ -98,16 +73,13 @@ export function createWorkspace({ source, pdf }) {
   // The split's share is the one Split always kept, for the Preview's side. The translation
   // grip keeps a share per view, and in Split per place: the first pane's part of the two.
   function shareKey() {
-    if (!docked()) return workspaceLayout.place;
-    const view = state.view === "split" ? "split-alone" : state.view;
-    return workspaceLayout.dock === "bottom" ? view : `${view}-${workspaceLayout.dock}`;
+    return state.view === "split" ? workspaceLayout.place : state.view;
   }
 
   function shareOf(grip) {
     if (grip === "split") return workspaceLayout.split;
     const saved = workspaceLayout.shares[shareKey()];
     if (Number.isFinite(saved)) return saved;
-    if (docked() && workspaceLayout.dock === "left") return 0.36;
     return state.view === "split" && workspaceLayout.place === "column" ? 0.5 : 0.64;
   }
 
@@ -122,7 +94,6 @@ export function createWorkspace({ source, pdf }) {
     try {
       localStorage.setItem("texMcpSplitRatio", String(workspaceLayout.split));
       localStorage.setItem("texMcpTranslationPlace", workspaceLayout.place);
-      localStorage.setItem("texMcpTranslationDock", workspaceLayout.dock);
       localStorage.setItem("texMcpTranslationShares", JSON.stringify(workspaceLayout.shares));
     } catch { /* per-viewer only */ }
   }
@@ -167,20 +138,7 @@ export function createWorkspace({ source, pdf }) {
   }
 
   function applyLayout(refit = true) {
-    if (!stackedWorkspace.matches) {
-      const shown = shownPanes();
-      arrangement.apply(shown);
-      workspaceLayout.tree = layoutTree();
-      for (const [name, selector] of Object.entries(WORKSPACE_PANES)) $(selector).classList.toggle("off", !shown.has(name));
-      for (const selector of Object.values(WORKSPACE_GRIPS)) $(selector).classList.add("off");
-      $("#split-preview-btn").setAttribute("aria-checked", String(state.preview));
-      renderArrangements();
-      source.resize();
-      if (refit) requestAnimationFrame(refitWorkspace);
-      return;
-    }
-    arrangement.clear();
-    const tree = stackLayout(layoutTree());
+    const tree = stackedWorkspace.matches ? stackLayout(layoutTree()) : layoutTree();
     workspaceLayout.tree = tree;
     const grid = layoutGrid(tree);
     const track = (size) => (size === "grip" ? "10px" : `minmax(0, ${size}fr)`);
@@ -200,8 +158,9 @@ export function createWorkspace({ source, pdf }) {
       element.setAttribute("aria-valuenow", String(Math.round(shareOf(grip) * 100)));
       element.setAttribute("aria-controls", layoutPanes(node).map((pane) => WORKSPACE_PANES[pane].slice(1)).join(" "));
     }
-    renderArrangements();
-    $("#split-preview-btn").setAttribute("aria-checked", String(state.preview));
+    for (const button of $$("[data-place-choice]")) {
+      button.setAttribute("aria-checked", String(button.dataset.placeChoice === workspaceLayout.place));
+    }
     source.resize();
     if (refit) requestAnimationFrame(refitWorkspace);
   }
@@ -267,38 +226,12 @@ export function createWorkspace({ source, pdf }) {
     });
   }
 
-  // On a wide screen the five panes stand where Settings arranges them (arrangement.js).
-  const arrangement = createArrangement({
-    changed: (done) => {
-      applyLayout(false);
-      if (done) requestAnimationFrame(refitWorkspace);
-    },
-  });
-
-  function renderArrangements() {
-    const frame = $('.arrange[data-arrange="layout"]');
-    if (frame) arrangement.render(frame);
-  }
-
-  function shownPanes() {
-    const layout = $(".layout");
-    const shown = new Set();
-    if (state.view === "pdf" || (state.view === "split" && state.preview)) shown.add("preview");
-    if (state.view !== "pdf") shown.add("source");
-    if (state.translation) shown.add("translation");
-    if (layout.classList.contains("files-open")) shown.add("files");
-    if (!layout.classList.contains("sidebar-collapsed")) shown.add("comments");
-    return shown;
-  }
-
   function attachWorkspaceLayout() {
     try {
       const split = Number(localStorage.getItem("texMcpSplitRatio"));
       if (split) workspaceLayout.split = split;
       const place = localStorage.getItem("texMcpTranslationPlace");
       if (TRANSLATION_PLACES.includes(place)) workspaceLayout.place = place;
-      const dock = localStorage.getItem("texMcpTranslationDock");
-      if (TRANSLATION_DOCKS.includes(dock)) workspaceLayout.dock = dock;
       const shares = JSON.parse(localStorage.getItem("texMcpTranslationShares") || "{}");
       if (shares && typeof shares === "object") workspaceLayout.shares = shares;
     } catch { /* per-viewer only */ }
@@ -318,29 +251,20 @@ export function createWorkspace({ source, pdf }) {
       keep: keepLayout,
     };
     for (const grip of Object.keys(WORKSPACE_GRIPS)) attachWorkspaceGrip(grip);
-    $("#split-preview-btn").addEventListener("click", () => {
-      state.preview = !state.preview;
-      try { localStorage.setItem("texMcpSplitPreview", state.preview ? "1" : "0"); } catch { /* per-viewer only */ }
-      applyLayout();
-      if (layoutShows("source")) source.init().catch((error) => console.error(error));
-    });
+    for (const button of $$("[data-place-choice]")) {
+      button.addEventListener("click", () => {
+        workspaceLayout.place = button.dataset.placeChoice;
+        keepLayout();
+        applyLayout();
+        if (layoutShows("source")) source.init().catch((error) => console.error(error));
+      });
+    }
     for (const button of $$(".view-tab")) {
       button.addEventListener("click", () => {
         setWorkspaceView(button.dataset.view).catch((error) => alert(error.message));
       });
     }
     stackedWorkspace.addEventListener("change", () => applyLayout());
-    // The Files panel and the sidebar open and close by the layout's classes; the arrangement
-    // follows them.
-    let opened = "";
-    new MutationObserver(() => {
-      const layout = $(".layout");
-      const now = `${layout.classList.contains("files-open")}${layout.classList.contains("sidebar-collapsed")}`;
-      if (now === opened) return;
-      opened = now;
-      applyLayout();
-    }).observe($(".layout"), { attributes: true, attributeFilter: ["class"] });
-    $("#arrange-reset-btn").addEventListener("click", () => arrangement.reset());
     applyLayout();
   }
 
