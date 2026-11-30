@@ -2667,6 +2667,7 @@ def test_the_folder_button_opens_the_files_beside_the_workspace_and_the_comments
         assert browser.execute_script(
             'return getComputedStyle(document.querySelector("#sidebar-width-grip")).display') != "none"
         # The Preview's page fits the narrower pane.
+        needs_page_image(browser)
         wait_until(lambda: browser.execute_script(f'''{PREVIEW_PAGE}
           const pane = document.querySelector("#pdf-pane").getBoundingClientRect();
           return rect !== undefined && rect.left >= pane.left - 1 && rect.right <= pane.right + 1;'''))
@@ -2860,8 +2861,13 @@ def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> Non
 
         # Shift+F10 opens the row's menu, with no delete for good in it.
         press(browser, ARROW_DOWN)
-        browser.actions("key", "keyboard").key_down(chrome.SHIFT).key_down(F10).key_up(F10) \
-            .key_up(chrome.SHIFT).perform()
+        if chrome.KIND == "safari":
+            # Shift+F10 pressed through Safari's driver opens no menu, so the page is handed the key.
+            browser.execute_script('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", '
+                                   '{key: "F10", shiftKey: true, bubbles: true, cancelable: true}))')
+        else:
+            browser.actions("key", "keyboard").key_down(chrome.SHIFT).key_down(F10).key_up(F10) \
+                .key_up(chrome.SHIFT).perform()
         assert browser.execute_script(FILE_MENU) == ["Rename…", "Download", "Delete"]
         assert browser.execute_script("return document.activeElement.textContent") == "Rename…"
         press(browser, ARROW_DOWN)
@@ -2957,6 +2963,7 @@ def test_unsaved_edits_are_asked_about_once_before_another_file_opens_or_theirs_
 
 
 @needs_browser
+@chrome.not_in_safari("a drop made by a script carries files with no path behind them, which the page cannot read")
 def test_a_drop_says_how_many_files_it_left_out_and_the_list_shows_what_it_saved(tmp_path: Path) -> None:
     """Files dropped on a folder that are none of the paper's are left out, and a line under the
     search box says how many. What was saved before a name already there stopped the upload is
