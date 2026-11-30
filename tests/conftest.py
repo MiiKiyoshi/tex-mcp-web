@@ -52,6 +52,7 @@ def short_server_waits(monkeypatch):
 
     monkeypatch.setattr(TexMcpWebServer, "OVERLEAF_COMMENT_SETTLE", 0.01)
     monkeypatch.setattr(TexMcpWebServer, "OVERLEAF_TRACKED_SETTLE", 0.01)
+    monkeypatch.setattr(TexMcpWebServer, "OVERLEAF_FILES_SETTLE", 0.01)
     # A connection the fake drops is made again at once.
     monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (0.05,))
     monkeypatch.setattr(LivePresence, "REJOIN_PAUSE", 0.05)

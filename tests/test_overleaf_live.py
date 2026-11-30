@@ -50,6 +50,7 @@ class FakeRealtime:
         self.sockets: list[web.WebSocketResponse] = []
         self.connected = asyncio.Event()
         self.reject_with: str | None = None
+        self.handshake_status = 200
         self.threads: dict = {}
         self.ranges: list = []             # what /ranges gives, the words each thread is on
         self.ranges_read = 0
@@ -183,6 +184,8 @@ class FakeRealtime:
     async def _handshake(self, request: web.Request) -> web.Response:
         self.handshakes.append({"cookie": request.headers.get("Cookie", ""), "origin": request.headers.get("Origin"),
                                 "project": request.query.get("projectId")})
+        if self.handshake_status != 200:
+            return web.Response(status=self.handshake_status)
         response = web.Response(text="sid-1:60:60:websocket,xhr-polling")
         response.set_cookie("GCLB", "sticky")   # the load balancer's, wanted back on the socket
         return response
@@ -368,6 +371,59 @@ async def test_a_dropped_connection_comes_back(realtime) -> None:
         # The cursor that had not moved is where it was, its file opened again.
         await wait_for(lambda: positions(fake, before) == [{"row": 0, "column": 2, "doc_id": "d-body"}])
         assert ("joinDoc", ["d-body", -1, {"encodeRanges": True, "supportsHistoryOT": True}]) in told(fake, before)
+    finally:
+        await live.stop()
+
+
+async def test_each_refusal_overleaf_sends_is_taken_as_overleafs_editor_takes_it(realtime, monkeypatch) -> None:
+    """A server shutting down asks the session to join again at once, with no trouble shown.
+    Joins refused for coming too often wait as long as Overleaf's editor waits, and say why.
+    An account that may not open the project is signed out. A handshake refused with 403 is
+    no word on the cookie, which Overleaf takes there whatever it is: it is tried again."""
+    monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (0.05, 30))
+    monkeypatch.setattr(LivePresence, "TOO_SOON_WAIT", 0.3)
+    fake, link = realtime
+    told: list[tuple[str, str]] = []
+    live = LivePresence(link, lambda: ("overleaf_session2", fake.cookie), lambda: told.append((live.status, live.message)))
+    try:
+        fake.reject_with = "retry"
+        await live.start()
+        await wait_for(lambda: len(fake.handshakes) >= 3)
+        fake.reject_with = None
+        await wait_for(lambda: live.status == "live")
+        assert {status for status, _ in told} == {"connecting", "live"} and not any(message for _, message in told)
+
+        told.clear()
+        fake.reject_with = "rate-limit hit when joining project"
+        await fake.sockets[-1].close()
+        await wait_for(lambda: live.status == "reconnecting" and "joins a minute" in live.message)
+        fake.reject_with = None
+        await wait_for(lambda: live.status == "live", timeout=2)
+
+        fake.handshake_status = 403
+        await fake.sockets[-1].close()
+        await wait_for(lambda: live.status == "reconnecting" and "HTTP 403" in live.message)
+        await live.stop()
+        fake.handshake_status = 200
+        fake.reject_with = "not authorized"
+        await live.start()
+        await wait_for(lambda: live.status == "signed_out")
+    finally:
+        await live.stop()
+
+
+async def test_the_wait_before_joining_again_starts_over_once_a_join_gets_in(realtime, monkeypatch) -> None:
+    """The waits grow only while joins keep failing. A connection lost now and then, each time
+    after the session got in, is tried again after the first wait, not a longer one each time."""
+    monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (0.05, 30))
+    fake, link = realtime
+    live = LivePresence(link, lambda: ("overleaf_session2", fake.cookie), lambda: None)
+    await live.start()
+    try:
+        for joins in (1, 2, 3):
+            await wait_for(lambda: live.status == "live" and len(fake.handshakes) == joins)
+            await fake.sockets[-1].send_str("7:::1+0")      # a socket.io error: the connection is lost
+        await wait_for(lambda: live.status == "live" and len(fake.handshakes) == 4)
     finally:
         await live.stop()
 

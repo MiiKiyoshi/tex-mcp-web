@@ -90,7 +90,7 @@ from .shared import shared_file
 from .shared.calls import Calls
 from .shared.update import Update
 from .tool import TOOL
-from .overleaf_live import TRACKED, LivePresence
+from .overleaf_live import FILES, TRACKED, LivePresence
 from .overleaf_sync import HandSync, NotConnected, ProjectSync, Uploads
 from .completion import bib_entries, defined_commands, defined_environments, labels
 from .files_panel import FilesPanel
@@ -616,6 +616,9 @@ class TexMcpWebServer:
         # and the reading that waits for edits made as suggestions to settle.
         self._overleaf_tracked: dict[str, dict[str, Any]] = {}
         self._overleaf_tracked_read: asyncio.TimerHandle | None = None
+        # The reading of the files brought together by hand that waits for changes to the
+        # project's files on Overleaf to settle.
+        self._overleaf_files_read: asyncio.TimerHandle | None = None
         self.watcher: Watcher | None = None
         self._runner: web.AppRunner | None = None
         self._store_watch: asyncio.Task[None] | None = None
@@ -970,6 +973,9 @@ class TexMcpWebServer:
     # Seconds of quiet after an edit made as a suggestion, someone's typing, before the
     # suggested edits are read.
     OVERLEAF_TRACKED_SETTLE = 3
+    # Seconds of quiet after a change to the project's files on Overleaf, such as each file a
+    # Send adds, before the files brought together by hand are read.
+    OVERLEAF_FILES_SETTLE = 2
     # Seconds between looks at comments.json for changes another process made.
     COMMENT_STORE_POLL = 1.0
     # The page's own waits (WAITS in viewer.js), in milliseconds, given to it in place of its
@@ -1094,6 +1100,9 @@ class TexMcpWebServer:
         if self._overleaf_tracked_read is not None:
             self._overleaf_tracked_read.cancel()
             self._overleaf_tracked_read = None
+        if self._overleaf_files_read is not None:
+            self._overleaf_files_read.cancel()
+            self._overleaf_files_read = None
         reader, self._overleaf_reader = self._overleaf_reader, None
         if reader is not None:
             reader.cancel()
@@ -1134,8 +1143,9 @@ class TexMcpWebServer:
 
     def _overleaf_comment_news(self, name: str, args: list) -> None:
         """Comments changed on Overleaf, or the session opened after a time away: read them.
-        A session opened also reads where the files brought together by hand stand. Suggested
-        edits come as someone types, and are read with the comments once the typing settles."""
+        A session opened also reads where the files brought together by hand stand, and so do
+        changes to the project's files once they settle. Suggested edits come as someone types,
+        and are read with the comments once the typing settles."""
         if name == TRACKED:
             if self._overleaf_tracked_read is not None:
                 self._overleaf_tracked_read.cancel()
@@ -1144,6 +1154,11 @@ class TexMcpWebServer:
             return
         if name == "joined" and self.overleaf_hand is not None:
             asyncio.ensure_future(self._read_overleaf_files())
+        if name == FILES and self.overleaf_hand is not None:
+            if self._overleaf_files_read is not None:
+                self._overleaf_files_read.cancel()
+            self._overleaf_files_read = asyncio.get_running_loop().call_later(
+                self.OVERLEAF_FILES_SETTLE, lambda: asyncio.ensure_future(self._read_overleaf_files()))
         if name == "delete-thread" and args:
             self._overleaf_deleted.add(str(args[0]))
             if self.overleaf_sync is not None:

@@ -938,11 +938,11 @@ class Uploads:
         self._hashes: dict[str, tuple[tuple[int, int], str]] = {}   # path: (mtime, size), hash
         # Files just uploaded, as Overleaf answered, with the hash the session's tree named
         # before (None for a file it did not hold): the answer stands for the file until the
-        # tree, joined again after the change, names something else.
+        # tree, once Overleaf tells the session of the change, names something else.
         self._sent: dict[str, tuple[dict[str, str], str | None]] = {}
         # The folders made on Overleaf from here, by path, with their ids: each stands until
-        # the tree, joined again after the change, names it. The next file for a new folder
-        # comes before that, and Overleaf refuses to make a folder it already has.
+        # the tree, once Overleaf tells the session of the change, names it. The next file for
+        # a new folder can come before that, and Overleaf refuses to make a folder it already has.
         self._made: dict[str, str] = {}
 
     # ----- Records and files -----
@@ -1458,8 +1458,8 @@ class HandSync(_Records):
         return self._new_files(there, self.uploads)
 
     async def _add(self, paths: list[str]) -> None:
-        """Upload new files into their folders on Overleaf. The session joins the project again
-        after each change, and the next reading takes the files up as the same on both sides."""
+        """Upload new files into their folders on Overleaf. The session's tree takes each in as
+        Overleaf tells of it, and the next reading takes the files up as the same on both sides."""
         if self.uploads is None:
             return
         for path in paths:
