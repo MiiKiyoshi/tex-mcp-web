@@ -12,7 +12,7 @@ import yaml
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from tex_mcp_web import overleaf, overleaf_sync
+from tex_mcp_web import overleaf, overleaf_live, overleaf_sync
 from tex_mcp_web import overleaf_ot as ot
 from tex_mcp_web.config import load_config
 from tex_mcp_web.overleaf_live import LivePresence
@@ -116,9 +116,10 @@ class FakeOverleaf:
             key = f"d-{len(self.docs) + 1}"
             self.docs[key] = {"name": form["name"], "text": data.decode("utf-8"), "version": 0, "history": {},
                               "comments": [], "kind": "sharejs-text-ot", "folder": folder}
-            await self.broadcast("reciveNewDoc", self.folders[folder], {})
+            await self.broadcast("reciveNewDoc", self.folders[folder], {"name": form["name"], "_id": key},
+                                 "upload", "u-me")
             return web.json_response({"success": True, "entity_id": key, "entity_type": "doc"})
-        self.replace(path, data)
+        await self.put(path, data)
         return web.json_response({"success": True, "entity_id": self.uploads[path]["id"], "entity_type": "file",
                                   "hash": overleaf_sync.blob_sha(self.uploads[path]["data"])})
 
@@ -144,12 +145,24 @@ class FakeOverleaf:
             raise web.HTTPBadRequest(text="file already exists")
         self.folders[path] = f"f{len(self.folders)}"
         made = {"_id": self.folders[path], "name": body["name"], "docs": [], "fileRefs": [], "folders": []}
-        await self.broadcast("reciveNewFolder", body["parent_folder_id"], made)
+        await self.broadcast("reciveNewFolder", body["parent_folder_id"], made, "u-me")
         return web.json_response(made)
 
     def replace(self, path: str, data: bytes) -> None:
         """A file uploaded on Overleaf: a new id, as Overleaf gives a replaced file."""
         self.uploads[path] = {"id": f"u-{len(self.applied) + len(self.uploads) + 7}-{len(data)}", "data": data}
+
+    async def put(self, path: str, data: bytes) -> None:
+        """A file uploaded on Overleaf, told to the editors as Overleaf tells it: the file it
+        replaces deleted, then the new one with its hash."""
+        old = self.uploads.get(path)
+        self.replace(path, data)
+        if old is not None:
+            await self.broadcast("removeEntity", old["id"], "upload")
+        await self.broadcast("reciveNewFile", self.folders[path.rpartition("/")[0]], {
+            "name": path.rpartition("/")[2], "rev": 0, "linkedFileData": None,
+            "hash": overleaf_sync.blob_sha(data), "_id": self.uploads[path]["id"],
+            "created": "2026-01-01T00:00:00.000Z"}, "upload", None, "u-me")
 
     async def _post_message(self, request: web.Request) -> web.Response:
         if request.headers.get("X-Csrf-Token") != self.token:
@@ -1366,8 +1379,7 @@ async def test_by_hand_get_and_send_move_uploaded_files_whole(paper, overleaf_si
     opened = await Review(paper, fake, link, sync=False).open()
     try:
         assert await hand_ready(opened) == {"read": True, "get": [], "send": [], "choose": [], "gone": [], "dropped": []}
-        fake.replace("fig/plot.png", b"\x89PNG figure two")
-        await fake.broadcast("reciveNewFile", "f2", {})
+        await fake.put("fig/plot.png", b"\x89PNG figure two")
         await wait_for(lambda: opened.server.overleaf_live.tree()[0]["fig/plot.png"]["hash"]
                        == overleaf_sync.blob_sha(b"\x89PNG figure two"), timeout=10)
         now = await (await opened.client.post("/overleaf/files/read")).json()
@@ -1381,8 +1393,7 @@ async def test_by_hand_get_and_send_move_uploaded_files_whole(paper, overleaf_si
         now = await (await opened.client.post("/overleaf/files/send")).json()
         assert fake.uploads["fig/plot.png"]["data"] == b"\x89PNG figure three" and now["send"] == now["get"] == []
 
-        fake.replace("fig/plot.png", b"\x89PNG theirs")
-        await fake.broadcast("reciveNewFile", "f2", {})
+        await fake.put("fig/plot.png", b"\x89PNG theirs")
         await wait_for(lambda: opened.server.overleaf_live.tree()[0]["fig/plot.png"]["hash"]
                        == overleaf_sync.blob_sha(b"\x89PNG theirs"), timeout=10)
         (paper / "fig" / "plot.png").write_bytes(b"\x89PNG mine")
@@ -1398,8 +1409,7 @@ async def test_by_hand_get_and_send_move_uploaded_files_whole(paper, overleaf_si
 async def test_live_uploaded_files_follow_by_themselves(review) -> None:
     fake = review.fake
     await review.settled()
-    fake.replace("fig/plot.png", b"\x89PNG from Overleaf")
-    await fake.broadcast("reciveNewFile", "f2", {})
+    await fake.put("fig/plot.png", b"\x89PNG from Overleaf")
     await wait_for(lambda: (review.folder / "fig" / "plot.png").read_bytes() == b"\x89PNG from Overleaf", timeout=15)
     review.write("main.tex", review.read("main.tex"))
     (review.folder / "fig" / "plot.png").write_bytes(b"\x89PNG from here")
@@ -1473,7 +1483,7 @@ async def test_by_hand_send_adds_new_files_of_the_paper_and_leaves_others(paper,
         added = next(doc for doc in fake.docs.values() if doc["name"] == "intro.tex")
         assert (added["folder"], added["text"]) == ("tex", "\\section{Intro}\nNew.\n")
         assert now["send"] == []
-        # The session joins again and finds both on Overleaf, the same as here.
+        # Overleaf tells the session of both, and the next reading finds them the same as here.
         await wait_for(lambda: "tex/intro.tex" in opened.server.overleaf_live.editor()[1].values(), timeout=10)
         now = await (await opened.client.post("/overleaf/files/read")).json()
         assert now == {"read": True, "get": [], "send": [], "choose": [], "gone": [], "dropped": []}
@@ -1539,20 +1549,64 @@ async def test_by_hand_send_of_many_new_files_opens_overleafs_page_once(paper, o
             (paper / name).write_text(f"% {name}\n", encoding="utf-8", newline="")
         now = await (await opened.client.post("/overleaf/files/read")).json()
         assert now["send"] == names
+        joined = fake.connections
         answer = await opened.client.post("/overleaf/files/send")
         assert answer.status == 200 and (await answer.json())["send"] == []
         assert sorted(doc["name"] for doc in fake.docs.values() if doc["folder"] == "tables") == [
             name.split("/")[1] for name in names]
         assert fake.page_loads == 1
         await wait_for(lambda: names[-1] in opened.server.overleaf_live.editor()[1].values(), timeout=10)
+        assert fake.connections == joined     # the session stayed in the project throughout
     finally:
         await opened.close()
 
 
-async def test_files_changed_on_overleaf_are_read_again_without_trouble(paper, overleaf_site, monkeypatch) -> None:
-    """A file added on Overleaf, as a Send's own upload is, has the session join the project
-    again to read its files. Nothing went wrong: the page is told of no trouble, and the session
-    is back without the wait a lost connection takes before it is tried again."""
+async def test_files_changed_on_overleaf_are_taken_in_and_the_session_stays(paper, overleaf_site, monkeypatch) -> None:
+    """A file, a document and a folder added on Overleaf, and a file replaced and one deleted,
+    as a Send's own uploads are, go into the session's tree as Overleaf tells of them. The
+    session stays in the project, its tree is the one a new join reads, and the files are
+    read again once the changes settle, so Get counts what came."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link, sync=False).open()
+    try:
+        await hand_ready(opened)
+        live = opened.server.overleaf_live
+        told, changed = [], live._changed
+
+        def tell() -> None:
+            told.append((live.status, live.message))
+            changed()
+
+        monkeypatch.setattr(live, "_changed", tell)
+        joined = fake.connections
+        await fake.put("fig/plot.png", b"\x89PNG redrawn on Overleaf")
+        await fake.put("fig/extra.png", b"\x89PNG added on Overleaf")
+        fake.folders["fig/parts"] = "f9"
+        await fake.broadcast("reciveNewFolder", "f2", {"name": "parts", "_id": "f9", "docs": [], "fileRefs": [],
+                                                       "folders": []}, "u-co")
+        fake.docs["d-new"] = {"name": "part.tex", "text": "A part.\n", "version": 1, "history": {}, "comments": [],
+                              "kind": "sharejs-text-ot", "folder": "fig/parts"}
+        await fake.broadcast("reciveNewDoc", "f9", {"name": "part.tex", "_id": "d-new"}, "editor", "u-co")
+        await fake.put("fig/parts/drawing.png", b"\x89PNG in the new folder")
+        await wait_for(lambda: "fig/parts/drawing.png" in live.tree()[0], timeout=10)
+        extra = fake.uploads.pop("fig/extra.png")["id"]
+        await fake.broadcast("removeEntity", extra, "editor")
+
+        root = fake.project()["rootFolder"][0]
+        files, folders = overleaf_live._uploads(root)
+        await wait_for(lambda: live.tree() == (files, folders), timeout=10)
+        assert live.editor()[1] == overleaf_live._paths(root)
+        await wait_for(lambda: opened.server.overleaf_hand.state()["get"] == [
+            "fig/parts/drawing.png", "fig/parts/part.tex", "fig/plot.png"], timeout=10)
+        assert fake.connections == joined
+        assert {status for status, _ in told} == {"live"} and not any(message for _, message in told)
+    finally:
+        await opened.close()
+
+
+async def test_a_file_renamed_on_overleaf_joins_again_without_trouble(paper, overleaf_site, monkeypatch) -> None:
+    """A rename is read with a new join. Nothing went wrong: the page is told of no trouble,
+    and the session is back without the wait a lost connection takes."""
     monkeypatch.setattr(LivePresence, "RETRY_DELAYS", (30,))
     fake, link = overleaf_site
     opened = await Review(paper, fake, link, sync=False).open()
@@ -1567,22 +1621,19 @@ async def test_files_changed_on_overleaf_are_read_again_without_trouble(paper, o
 
         monkeypatch.setattr(live, "_changed", tell)
         joined = fake.connections
-        for _ in range(3):
-            fake.replace("fig/plot.png", b"\x89PNG again " + bytes([fake.connections]))
-            await fake.broadcast("reciveNewFile", "f2", {})
-            await wait_for(lambda: fake.connections > joined and live.status == "live", timeout=5)
-            joined = fake.connections
+        fake.uploads["fig/plot-old.png"] = fake.uploads.pop("fig/plot.png")
+        await fake.broadcast("reciveEntityRename", "u-1", "plot-old.png")
+        await wait_for(lambda: fake.connections > joined and live.status == "live", timeout=5)
+        assert "fig/plot-old.png" in live.tree()[0]
         assert {status for status, _ in told} <= {"connecting", "live"}
         assert not any(message for _, message in told)
-        now = await (await opened.client.post("/overleaf/files/read")).json()
-        assert now["get"] == ["fig/plot.png"]
     finally:
         await opened.close()
 
 
 async def test_a_new_folder_is_made_once_though_the_session_has_not_read_it_yet(tmp_path, monkeypatch) -> None:
-    """The second file for a folder just made on Overleaf goes into that folder, though the
-    session has not joined the project again and its tree does not name the folder yet.
+    """The second file for a folder just made on Overleaf goes into that folder, though
+    Overleaf has not told the session of the folder yet and its tree does not name it.
     Overleaf refuses to make a folder it already has. Once the tree names it, the tree's id stands."""
     tree: dict[str, str] = {"": "root"}
     made, uploaded = [], []
@@ -1782,8 +1833,7 @@ async def test_live_a_file_changed_here_while_overleafs_comes_is_not_written_ove
         return await downloading(link, cookie, file_id, **kw)
 
     monkeypatch.setattr(overleaf, "download_file", slowly)
-    fake.replace("fig/plot.png", b"\x89PNG from Overleaf")
-    await fake.broadcast("reciveNewFile", "f2", {})
+    await fake.put("fig/plot.png", b"\x89PNG from Overleaf")
     await wait_for(lambda: any(file["path"] == "fig/plot.png" and file["status"] == "differs"
                                for file in review.server.overleaf_sync.snapshot()), timeout=15)
     assert (review.folder / "fig" / "plot.png").read_bytes() == b"\x89PNG drawn here meanwhile"

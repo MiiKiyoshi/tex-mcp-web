@@ -938,11 +938,11 @@ class Uploads:
         self._hashes: dict[str, tuple[tuple[int, int], str]] = {}   # path: (mtime, size), hash
         # Files just uploaded, as Overleaf answered, with the hash the session's tree named
         # before (None for a file it did not hold): the answer stands for the file until the
-        # tree, joined again after the change, names something else.
+        # tree, once Overleaf tells the session of the change, names something else.
         self._sent: dict[str, tuple[dict[str, str], str | None]] = {}
         # The folders made on Overleaf from here, by path, with their ids: each stands until
-        # the tree, joined again after the change, names it. The next file for a new folder
-        # comes before that, and Overleaf refuses to make a folder it already has.
+        # the tree, once Overleaf tells the session of the change, names it. The next file for
+        # a new folder can come before that, and Overleaf refuses to make a folder it already has.
         self._made: dict[str, str] = {}
 
     # ----- Records and files -----
@@ -1152,6 +1152,8 @@ class Uploads:
 _JOIN = {"encodeRanges": True, "supportsHistoryOT": True}
 # Seconds a request from the page waits for its session in the project, just opened.
 JOIN_WAIT = 10
+# How many documents a reading of where the files stand opens on Overleaf at once.
+OPEN_AT_ONCE = 6
 
 
 class HandSync(_Records):
@@ -1409,6 +1411,7 @@ class HandSync(_Records):
     async def _read_all(self) -> None:
         session = await self._session()
         _, docs, kept = self._editor()
+        followed = []
         for doc_id, path in docs.items():
             doc = self.docs.get(doc_id)
             if doc is None or doc.path != path:
@@ -1419,7 +1422,23 @@ class HandSync(_Records):
                     continue
                 self._load(doc)
                 self.docs[doc_id] = doc
-            read = await self._open(session, doc_id, kept)
+            followed.append((doc_id, doc))
+        # Opened a few at a time: one after another, a paper of many files took as many
+        # round trips to Overleaf before Get or Send could begin.
+        room = asyncio.Semaphore(OPEN_AT_ONCE)
+
+        async def open_one(doc_id: str):
+            async with room:
+                return await self._open(session, doc_id, kept)
+
+        opening = [asyncio.ensure_future(open_one(doc_id)) for doc_id, _ in followed]
+        try:
+            reads = await asyncio.gather(*opening)
+        except BaseException:
+            for task in opening:
+                task.cancel()
+            raise
+        for (doc_id, doc), read in zip(followed, reads):
             if isinstance(read, tuple):
                 self._theirs[doc_id] = read
                 if doc.status in ("unsupported", "stopped"):
@@ -1439,8 +1458,8 @@ class HandSync(_Records):
         return self._new_files(there, self.uploads)
 
     async def _add(self, paths: list[str]) -> None:
-        """Upload new files into their folders on Overleaf. The session joins the project again
-        after each change, and the next reading takes the files up as the same on both sides."""
+        """Upload new files into their folders on Overleaf. The session's tree takes each in as
+        Overleaf tells of it, and the next reading takes the files up as the same on both sides."""
         if self.uploads is None:
             return
         for path in paths:

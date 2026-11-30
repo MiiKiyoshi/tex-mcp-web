@@ -20,7 +20,9 @@ When the reviewer sends a new thread, the session puts it on its words with an e
 changes no text, as the editor does for a comment. When the reviewer rejects suggested edits,
 the session makes the edit that takes them back, as the editor does. With a sync attached,
 the session also carries the files' edits both ways (overleaf_sync); a file added, renamed or
-deleted on Overleaf joins the project again, to read its files anew.
+deleted on Overleaf joins the project again, to read its files anew. Without one, the session
+takes a file or folder added or deleted on Overleaf into its tree, as the editor does, and
+stays in the project; a rename or a move joins it again.
 
 The protocol is the service's own (services/real-time in overleaf/overleaf), not a public
 API; a change on Overleaf's side ends in an error here, never in a change there.
@@ -53,6 +55,8 @@ COMMENT_NEWS = ("new-comment", "new-comment-threads", "delete-message", "resolve
                 "delete-thread")
 # What the server is told, as a comment's news, when suggested edits may have changed.
 TRACKED = "tracked"
+# What the server is told, as a comment's news, when the project's files changed on Overleaf.
+FILES = "files"
 
 
 def _paths(folder: dict, prefix: str = "") -> dict[str, str]:
@@ -94,8 +98,13 @@ class SessionRefused(Exception):
     """Overleaf refused the session cookie."""
 
 
-class _FilesChanged(Exception):
-    """The project's files changed on Overleaf, so the session joins again to read them."""
+class _JoinAgain(Exception):
+    """Nothing went wrong, and the session joins the project again: Overleaf asked it to, or
+    the project's files changed in a way that only a new join reads."""
+
+
+class _TooSoon(Exception):
+    """Overleaf refused the join because this account joined the project too often lately."""
 
 
 # What Overleaf says when the project's files change: the session is begun again.
@@ -144,11 +153,13 @@ class LivePresence:
     no text unless a sync is attached."""
 
     # Seconds before each try to connect again after a lost connection, the last for every
-    # try after it.
+    # try after it. A join that gets in starts them over.
     RETRY_DELAYS: tuple[float, ...] = (2, 5, 15, 30, 60)
-    # How long the session waits before it joins again to read files that changed on Overleaf,
-    # so a run of changes, such as a Send that adds many files, is read about once a second.
+    # How long the session waits before it joins again when nothing went wrong.
     REJOIN_PAUSE: float = 1.0
+    # How long the session waits after Overleaf refused a join because this account joined the
+    # project too often lately, as long as Overleaf's own editor waits then.
+    TOO_SOON_WAIT: float = 15.0
 
     def __init__(self, link: str, cookie: Callable[[], tuple[str, str] | None], changed: Callable[[], Any], *,
                  comments: Callable[[str, list], Any] = lambda name, args: None, sync: Any = None) -> None:
@@ -173,6 +184,8 @@ class LivePresence:
         self.me = ""
         self._me = ""
         self._main_doc = ""
+        # Whether the session got into the project since it last connected.
+        self._joined = False
         self._docs: dict[str, str] = {}
         self._uploads: dict[str, dict[str, str]] = {}
         self._folders: dict[str, str] = {}
@@ -268,17 +281,22 @@ class LivePresence:
                 self._set("signed_out", "No Overleaf cookie is saved.")
                 return
             self._set("connecting")
+            self._joined = False
+            wait = None
             try:
                 await self._session(cookie)
-                attempt = 0
                 message = "The connection to Overleaf closed."
-            except _FilesChanged:
+            except _JoinAgain:
                 # Nothing went wrong, so the page is told of no trouble and the wait is not the
-                # one a lost connection takes: the session joins again to read the files anew.
+                # one a lost connection takes.
                 attempt = 0
                 self._set("connecting")
                 await asyncio.sleep(self.REJOIN_PAUSE)
                 continue
+            except _TooSoon:
+                wait = self.TOO_SOON_WAIT
+                message = (f"Overleaf takes only so many joins a minute from one account to one project; "
+                           f"the page joins again in {wait:g} seconds.")
             except SessionRefused as error:
                 self._users.clear()
                 self._set("signed_out", f"Overleaf did not accept the cookie ({error}); paste a new one.")
@@ -289,10 +307,13 @@ class LivePresence:
                 logger.info("Overleaf presence: %s", error)
                 message = f"Could not stay connected to Overleaf: {error}"
             self._users.clear()
-            delay = self.RETRY_DELAYS[min(attempt, len(self.RETRY_DELAYS) - 1)]
-            attempt += 1
+            if self._joined:
+                attempt = 0
+            if wait is None:
+                wait = self.RETRY_DELAYS[min(attempt, len(self.RETRY_DELAYS) - 1)]
+                attempt += 1
             self._set("reconnecting", message)
-            await asyncio.sleep(delay)
+            await asyncio.sleep(wait)
 
     async def _session(self, cookie: tuple[str, str]) -> None:
         query = f"projectId={self.project}&t={int(time.time() * 1000)}"
@@ -303,9 +324,12 @@ class LivePresence:
             jar = {cookie[0]: cookie[1]}
             async with session.get(f"{self.server}/socket.io/1/?{query}", allow_redirects=False,
                                    headers={"Cookie": f"{cookie[0]}={cookie[1]}"}) as response:
-                if response.status in (301, 302, 303, 307, 308, 401, 403):
+                # Overleaf takes any cookie here, and refuses a wrong one once the socket is open.
+                # Being sent to sign in says the same; any other refusal is tried again.
+                if response.status in (301, 302, 303, 307, 308, 401):
                     raise SessionRefused(f"HTTP {response.status}")
-                response.raise_for_status()
+                if response.status != 200:
+                    raise RuntimeError(f"Overleaf answered the connection with HTTP {response.status}")
                 handshake = await response.text()
                 # The load balancer's own cookie keeps the socket on the server that knows the sid.
                 for name, morsel in response.cookies.items():
@@ -370,15 +394,30 @@ class LivePresence:
     async def _event(self, ws: aiohttp.ClientWebSocketResponse, name: str, args: list) -> None:
         first = args[0] if args else None
         if name == "connectionRejected":
+            # What each refusal means, as Overleaf's own editor takes it.
             reason = str((first or {}).get("message", "")) if isinstance(first, dict) else str(first)
-            if "session" in reason:
+            if reason in ("invalid session", "not authorized"):
                 raise SessionRefused(reason)
+            if reason == "retry":        # the server it reached is shutting down
+                raise _JoinAgain
+            if reason == "rate-limit hit when joining project":
+                raise _TooSoon
             raise RuntimeError(f"Overleaf refused the connection: {reason}")
-        if name in ("forceDisconnect", "reconnectGracefully"):
+        if name == "reconnectGracefully":
+            raise _JoinAgain
+        if name == "forceDisconnect":
             raise RuntimeError(f"Overleaf asked to reconnect ({name})")
         if name in _STRUCTURE:
-            raise _FilesChanged
+            # The files brought together by hand follow the change in the tree, as Overleaf's
+            # own editor does, so the session stays in the project. Live sync learns the
+            # documents it keeps the same when a session opens, so it joins again.
+            if self.sync is not None or not self._apply(name, args):
+                raise _JoinAgain
+            self._comment_news(FILES, [])
+            self._notify()
+            return
         if name == "joinProjectResponse" and isinstance(first, dict):
+            self._joined = True
             project = first.get("project") or {}
             self.project_name = str(project.get("name") or "")
             self._me = str(first.get("publicId", ""))
@@ -455,6 +494,50 @@ class LivePresence:
             change = self._changes.setdefault(path, {"file": path, "by": by, "at": 0.0, "count": 0})
             change.update(by=by, at=time.time(), count=change["count"] + 1)
             self._notify()
+
+    def _apply(self, name: str, args: list) -> bool:
+        """Change the project's tree as one of Overleaf's events says: a document, file or
+        folder made, or one deleted. False when the event is one of the others, or names
+        what the tree does not hold, or deletes the main document: a new join reads those."""
+        folders = {key: path for path, key in self._folders.items()}
+        if name in ("reciveNewDoc", "reciveNewFile", "reciveNewFolder"):
+            parent = folders.get(str(args[0])) if args else None
+            made = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
+            if parent is None or not made.get("_id") or not made.get("name"):
+                return False
+            path = f"{parent}/{made['name']}" if parent else str(made["name"])
+            if name == "reciveNewDoc":
+                self._docs[str(made["_id"])] = path
+            elif name == "reciveNewFile":
+                self._uploads[path] = {"id": str(made["_id"]), "hash": str(made.get("hash", ""))}
+            else:
+                files, inner = _uploads(made, path + "/")
+                self._uploads.update(files)
+                self._folders.update(inner)
+                self._docs.update(_paths(made, path + "/"))
+            return True
+        if name != "removeEntity" or not args:
+            return False
+        gone = str(args[0])
+        if gone in self._docs:
+            if gone == self._main_doc:
+                return False
+            del self._docs[gone]
+            return True
+        upload = next((path for path, ref in self._uploads.items() if ref["id"] == gone), None)
+        if upload is not None:
+            del self._uploads[upload]
+            return True
+        folder = folders.get(gone)
+        if not folder:
+            return False
+        under = (lambda path: path == folder or path.startswith(folder + "/"))
+        if under(self._docs.get(self._main_doc, "")):
+            return False
+        self._docs = {key: path for key, path in self._docs.items() if not under(path)}
+        self._uploads = {path: ref for path, ref in self._uploads.items() if not under(path)}
+        self._folders = {path: key for path, key in self._folders.items() if not under(path)}
+        return True
 
     def brought_in(self, incoming: Collection[str], since: float) -> None:
         """Let go of the edits made on Overleaf before *since* to files the folder now holds
