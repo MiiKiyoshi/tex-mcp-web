@@ -1,6 +1,6 @@
 // The file panel on the left: the paper's folder as a tree, opened by the folder button in the
 // top bar. A source file opens in the editor, an image in a preview over the page, and any
-// other file in a tab of its own. Each row's ⋯ (or a right click) renames, moves to the trash or
+// other file in a tab of its own. Each row's ⋯ (or a right click) renames, moves to the trash, deletes for good or
 // downloads it, and the head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
 // computer upload into the folder they land on, and a row dragged onto a folder moves there.
 //
@@ -242,7 +242,8 @@ export function createFiles({ openSource, refreshSources, resized }) {
       entry.dir ? item("New folder here…", () => create(entry.path, true)) : null,
       entry.dir ? item("Upload here…", async () => upload(entry.path)) : null,
       entry.dir ? null : item("Download", async () => download(entry.path)),
-      item("Delete", () => remove(entry)));
+      item("Delete", () => remove(entry)),
+      item("Delete permanently", () => remove(entry, true)));
     placeMenu(menu, anchor);
   }
 
@@ -270,10 +271,12 @@ export function createFiles({ openSource, refreshSources, resized }) {
     await changed();
   }
 
-  async function remove(entry) {
+  async function remove(entry, permanent = false) {
     const what = entry.dir ? `the folder ${entry.path} and everything in it` : entry.path;
-    if (!confirm(`Delete ${what}? It goes to .tex-mcp-web/trash in the paper.`)) return;
-    await post("/files/delete", { path: entry.path });
+    const asked = permanent ? `Delete ${what} for good? This cannot be undone.`
+      : `Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after 7 days.`;
+    if (!confirm(asked)) return;
+    await post("/files/delete", { path: entry.path, permanent });
     await changed();
   }
 

@@ -3,7 +3,10 @@ moved and deleted from the page.
 
 Every path is relative to the paper's folder and stays inside it. The folders the page and
 git keep for themselves are neither listed nor touched. A deleted file or folder goes to
-``.tex-mcp-web/trash/<time>/`` in the paper, so a delete by mistake can be undone by hand.
+``.tex-mcp-web/trash/<time>/`` in the paper, so a delete by mistake can be undone by hand, and
+what has been there for TRASH_DAYS is emptied out: when the server starts, and whenever the
+panel lists or deletes. A delete with ``permanent`` skips the trash. A link is moved or
+removed itself, never what it points to.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from aiohttp import web
 
+TRASH_DAYS = 7
 HIDDEN = {".git", ".tex-mcp-web", "__pycache__", ".DS_Store"}
 MAX_UPLOAD = 200 * 1024 * 1024
 # What the page shows itself rather than downloads.
@@ -24,7 +28,9 @@ VIEWABLE = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf", ".txt", ".
 class FilesPanel:
     def __init__(self, watch_dir: Path, broadcast=None):
         self.root = watch_dir.resolve()
+        self.trash = self.root / ".tex-mcp-web" / "trash"
         self.broadcast = broadcast
+        self._empty_trash()
 
     def add_routes(self, app: web.Application) -> None:
         app.router.add_get("/files", self._list)
@@ -36,9 +42,11 @@ class FilesPanel:
 
     # ----- paths -----
 
-    def _path(self, raw: object, *, exists: bool | None = True, allow_root: bool = False) -> Path:
+    def _path(self, raw: object, *, exists: bool | None = True, allow_root: bool = False,
+              link_itself: bool = False) -> Path:
         """*raw* as a path inside the paper. *exists* True wants it there, False wants it
-        free, None either."""
+        free, None either. With *link_itself*, a link is the link and not what it points to,
+        for a delete or a rename that never reads or writes through it."""
         if not isinstance(raw, str):
             raise web.HTTPBadRequest(text="path is required")
         relative = PurePosixPath(raw.strip().rstrip("/"))
@@ -52,7 +60,7 @@ class FilesPanel:
             raise web.HTTPForbidden(text="that folder is kept by the page or git")
         path = self.root / relative
         try:
-            path.resolve().relative_to(self.root)
+            (path.parent.resolve() / path.name if link_itself else path.resolve()).relative_to(self.root)
         except ValueError:
             raise web.HTTPForbidden(text="path must stay inside the paper") from None
         if exists is True and not (path.exists() or path.is_symlink()):
@@ -71,6 +79,7 @@ class FilesPanel:
     # ----- handlers -----
 
     async def _list(self, request: web.Request) -> web.Response:
+        self._empty_trash()
         entries = []
 
         def walk(folder: Path) -> None:
@@ -167,7 +176,7 @@ class FilesPanel:
     async def _rename(self, request: web.Request) -> web.Response:
         """``{from, to}``: a new name, or a move into another folder."""
         body = await request.json()
-        source = self._path(body.get("from"))
+        source = self._path(body.get("from"), link_itself=True)
         target = self._path(body.get("to"), exists=False)
         if source.is_dir() and target.resolve().is_relative_to(source.resolve()):
             raise web.HTTPBadRequest(text="a folder cannot go inside itself")
@@ -178,10 +187,34 @@ class FilesPanel:
 
     async def _delete(self, request: web.Request) -> web.Response:
         body = await request.json()
-        path = self._path(body.get("path"))
-        trash = self.root / ".tex-mcp-web" / "trash" / time.strftime("%Y%m%d-%H%M%S")
+        path = self._path(body.get("path"), link_itself=True)
+        if body.get("permanent"):
+            deleted = self._relative(path)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            await self._changed()
+            return web.json_response({"deleted": deleted})
+        trash = self.trash / time.strftime("%Y%m%d-%H%M%S")
         kept = trash / self._relative(path)
         kept.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(kept))
+        self._empty_trash()
         await self._changed()
         return web.json_response({"trash": kept.relative_to(self.root).as_posix()})
+
+    def _empty_trash(self, now: float | None = None) -> None:
+        """Remove what was deleted more than TRASH_DAYS ago, by the time each delete's
+        folder was made."""
+        limit = (time.time() if now is None else now) - TRASH_DAYS * 86400
+        try:
+            folders = list(self.trash.iterdir())
+        except OSError:
+            return
+        for folder in folders:
+            try:
+                if folder.is_dir() and not folder.is_symlink() and folder.stat().st_mtime < limit:
+                    shutil.rmtree(folder)
+            except OSError:
+                continue
