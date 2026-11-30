@@ -59,7 +59,8 @@ from .comments import (
     source_offset,
 )
 from .compiler import CompileResult, compile_tex, earlier_pdf, output_pdf, source_dependencies
-from .config import DEFAULT_CONFIG_NAME, Config, get_main_file, get_watch_dir, load_config, translation_command
+from .config import (DEFAULT_CONFIG_NAME, Config, get_main_file, get_watch_dir, load_config, translation_command,
+                     translation_models)
 from .structure import (
     AmbiguousSection,
     DocumentStructure,
@@ -92,6 +93,7 @@ from .tool import TOOL
 from .overleaf_live import TRACKED, LivePresence
 from .overleaf_sync import HandSync, NotConnected, ProjectSync, Uploads
 from .completion import bib_entries, defined_commands, defined_environments, labels
+from .files_panel import FilesPanel
 from .translate import (Translator, TranslationStore, command_label, load_glossary, split_paragraphs,
                         store_name)
 from .watcher import Watcher, is_watched_source, matches_patterns
@@ -427,14 +429,28 @@ def load_synctex_for_main(main_file: Path) -> SyncTeXData | None:
 
 
 
+def _config_value(value: Any) -> str:
+    """*value* as a config line writes it: ``true`` for True, and a string as it is, or quoted
+    when YAML would read it as something else, as a name with # or ': ' in it."""
+    if value is True:
+        return "true"
+    try:
+        if yaml.safe_load(f"key: {value}") == {"key": value}:
+            return str(value)
+    except yaml.YAMLError:
+        pass
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
     """Set or remove top-level ``key: value`` lines of a config, leaving every other line,
-    comment and order as it was. A value None removes the key; True is written ``true``."""
+    comment and order as it was. A value None removes the key; True is written ``true``. A
+    value the config would not read back as it was given is refused, and nothing is written."""
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     for key, value in changes.items():
         pattern = re.compile(rf"^{re.escape(key)}\s*:")
         found = [i for i, line in enumerate(lines) if pattern.match(line)]
-        text = None if value is None else f"{key}: {'true' if value is True else value}\n"
+        text = None if value is None else f"{key}: {_config_value(value)}\n"
         for i in reversed(found[1:]):
             del lines[i]
         if found:
@@ -447,10 +463,53 @@ def _set_config_keys(path: Path, changes: dict[str, Any]) -> None:
                 lines[-1] += "\n"
             lines.append(text)
     new = "".join(lines)
-    yaml.safe_load(new)              # still a config before it replaces the old one
+    read = yaml.safe_load(new) or {}     # still a config before it replaces the old one
+    for key, value in changes.items():
+        if read.get(key) != value:
+            raise ValueError(f"{key} would read back as {read.get(key)!r}, not {value!r}")
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(new, encoding="utf-8")
     # The agent's processes read the config on every tool call.
+    shared_file.replace(temp, path)
+
+
+def _set_section_key(path: Path, section: str, key: str, value: Any) -> None:
+    """Set ``key: value`` in the block of a config's top-level *section*, as _set_config_keys
+    sets a top-level key: the value on the key's line is replaced, the comment after it kept,
+    or the line is added first in the block, and every other line stays as it was. A section
+    written on one line, as ``section: {...}``, is refused, and so is a change that would
+    read back as more than that value changed. Nothing is written then. The file is read and
+    written as bytes, so its line endings stay as they were."""
+    original = path.read_bytes().decode("utf-8")
+    lines = original.splitlines(keepends=True)
+    head = re.compile(rf"^{re.escape(section)}\s*:(.*)$")
+    found = [i for i, line in enumerate(lines) if head.match(line.rstrip("\r\n"))]
+    if len(found) != 1:
+        raise ValueError(f"{path} has no single {section}: to set {section}.{key} in")
+    if head.match(lines[found[0]].rstrip("\r\n")).group(1).split("#")[0].strip():
+        raise ValueError(f"{path} writes {section} on one line, so {section}.{key} cannot be set in it. "
+                         f"Write {section} as a block of lines.")
+    start = end = found[0] + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
+        end += 1
+    children = [line for line in lines[start:end] if line.strip() and not line.lstrip().startswith("#")]
+    indent = re.match(r"[ \t]*", children[0]).group(0) if children else "  "
+    line_of_key = re.compile(rf"^({re.escape(indent)}{re.escape(key)}\s*:\s*)(.*?)(\s+#.*)?$")
+    at = [i for i in range(start, end) if line_of_key.match(lines[i].rstrip("\r\n"))]
+    text = _config_value(value)
+    if at:
+        line = lines[at[0]].rstrip("\r\n")
+        parts = line_of_key.match(line)
+        lines[at[0]] = parts.group(1) + text + (parts.group(3) or "") + lines[at[0]][len(line):]
+    else:
+        ending = lines[found[0]][len(lines[found[0]].rstrip("\r\n")):] or "\n"
+        lines.insert(start, f"{indent}{key}: {text}{ending}")
+    new = "".join(lines)
+    before = yaml.safe_load(original)
+    if yaml.safe_load(new) != {**before, section: {**(before.get(section) or {}), key: value}}:
+        raise ValueError(f"{path} would not read back with {section}.{key} {value} and the rest as it was")
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_bytes(new.encode("utf-8"))
     shared_file.replace(temp, path)
 
 
@@ -623,6 +682,9 @@ class TexMcpWebServer:
         app.router.add_post("/synctex/pdf-to-source", self._handle_synctex_backward)
         app.router.add_post("/synctex/source-to-pdf-words", self._handle_source_to_pdf_words)
         app.router.add_get("/translations", self._handle_translations)
+        app.router.add_post("/translations/again", self._handle_translate_again)
+        app.router.add_get("/translation/models", self._handle_translation_models)
+        app.router.add_post("/translation/model", self._handle_translation_model)
         app.router.add_get("/completions", self._handle_completions)
         app.router.add_post("/goto", self._handle_goto)
         app.router.add_get("/image", self._handle_image)
@@ -643,6 +705,9 @@ class TexMcpWebServer:
         app.on_cleanup.append(lambda _app: self._stop_overleaf_live())
         self.review.add_routes(app)
         self.update.add_routes(app)
+        FilesPanel(self.watch_dir, lambda message: self.broadcast(message), config=lambda: self.config,
+                   adding=self._overleaf_adding, synced=self._files_synced,
+                   main_moved=self._main_moved).add_routes(app)
         return app
 
     # ----- compile + watch -----
@@ -957,6 +1022,9 @@ class TexMcpWebServer:
                         self.overleaf_hand.tracking = self.overleaf_live.tracking
                         self.overleaf_live.files = self.overleaf_hand
                 await self.overleaf_live.start()
+                # The file panel offers no rename or move while files follow Overleaf.
+                if self._files_synced():
+                    await self.broadcast({"type": "files_changed"})
         elif live is not None and self._overleaf_live_stop is None:
             loop = asyncio.get_running_loop()
             self._overleaf_live_stop = loop.call_later(
@@ -1030,6 +1098,7 @@ class TexMcpWebServer:
         if reader is not None:
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
+        synced = self._files_synced()
         live, self.overleaf_live = self.overleaf_live, None
         self.overleaf_hand = None
         if live is not None:
@@ -1039,9 +1108,11 @@ class TexMcpWebServer:
         if sync is not None:
             await sync.stop()
         # The pages hear that the session ended, and that no files follow Overleaf any more,
-        # live or by hand.
+        # live or by hand, so the file panel offers rename and move again.
         if live is not None:
             await self.broadcast({"type": "overleaf_live", **live.snapshot()})
+        if synced:
+            await self.broadcast({"type": "files_changed"})
 
     def _overleaf_live_changed(self) -> None:
         """Changes come in bursts (a typist's cursor); the page hears of them a little later,
@@ -1470,6 +1541,17 @@ class TexMcpWebServer:
         except (ConnectionError, asyncio.TimeoutError):
             return web.json_response({"error": "The connection to Overleaf closed before it answered. Try again."},
                                      status=502)
+
+    def _files_synced(self) -> bool:
+        """Whether the paper's files sync with Overleaf by hand or live, where Overleaf would take
+        a renamed file for a deleted one and a new one."""
+        return self.overleaf_sync is not None or self.overleaf_hand is not None
+
+    async def _main_moved(self, main: str) -> None:
+        """The file panel renamed or moved the main file to *main*: the paper's settings name it
+        there and are taken up, as when they are saved."""
+        _set_config_keys(self.config.config_path, {"main": main})
+        await self.on_file_change(str(self.config.config_path))
 
     def _overleaf_adding(self) -> tuple[list[str], set[str]]:
         """The patterns of files only here that Send adds to Overleaf, and the paper's own
@@ -3021,13 +3103,16 @@ class TexMcpWebServer:
 
         ``?file=`` names the file; with only ``?page=N`` it is the file that
         SyncTeX places most on that page. ``on_page`` marks the paragraphs
-        typeset on ``page``. Paragraphs already translated come from the store;
-        the rest start one background job and come back with ``text: null``. With none
-        missing, nothing runs the command, so its program is looked for, and ``error`` says
-        when it is gone, above the translations kept.
+        typeset on ``page``. Paragraphs already translated come from the store, with
+        ``text`` the translation in one piece and ``lines`` each source line's number and
+        translation when it shows line by line, else null; the rest start one background job
+        and come back with ``text: null``. ``again`` is how many paragraphs Retranslate sends,
+        each text once. With none missing, nothing runs the command, so its program is looked
+        for, and ``error`` says when it is gone, above the translations kept.
         ``translator`` names the command that translates, and ``command`` gives it whole.
         With no language or no command set, the status says which, and ``help`` says what
-        translation is and how to set it up.
+        translation is and how to set it up. A user's file that does not say which command
+        runs is a 400 whose ``error`` says why.
         """
         language = self.config.translation_language
         try:
@@ -3067,6 +3152,7 @@ class TexMcpWebServer:
         if not missing:
             translator.check()
         failed = bool(missing) and translator.error is not None and not translator.busy()
+        shown = [translator.store.shown(p) for p in paragraphs]
         body = {
             "language": language,
             "translator": command_label(command),
@@ -3074,21 +3160,98 @@ class TexMcpWebServer:
             "file": file,
             "status": "error" if failed else "pending" if missing else "ready",
             "error": translator.error,
+            "again": len({p.key for p in paragraphs}),
             "paragraphs": [{"line_start": p.line_start, "line_end": p.line_end,
                             "on_page": any(p.line_start <= line <= p.line_end for line in on_page),
-                            "text": translator.store.get(p.key)} for p in paragraphs],
+                            "text": text,
+                            "lines": None if lines is None else [{"line": number, "text": line}
+                                                                 for number, line in zip(p.numbers, lines)]}
+                           for p, (text, lines) in zip(paragraphs, shown)],
         }
         if missing:
             translator.start(paragraphs)   # an error clears when this retry succeeds
         return web.json_response(body)
 
+    async def _handle_translate_again(self, request: web.Request) -> web.Response:
+        """Retranslate: every paragraph of ``{file}`` sent once more, to come back line by line,
+        after the page said how many. ``{sent}`` is how many texts go. The translations kept
+        show until the new ones arrive."""
+        language = self.config.translation_language
+        try:
+            body = await request.json()
+            raw_file = body.get("file") if isinstance(body, dict) else None
+            if not isinstance(raw_file, str):
+                raise ValueError("send {file}, the source file whose paragraphs to translate again")
+            command = None if language is None else translation_command(self.config)
+            if command is None:
+                raise ValueError("translation is not set up")
+        except ValueError as error:
+            return web.json_response({"error": str(error)}, status=400)
+        try:
+            path = self._resolve_source_path(raw_file)
+        except web.HTTPException as error:
+            return web.json_response({"error": error.text}, status=error.status)
+        paragraphs = split_paragraphs(self._read_source(path)[0], path.relative_to(self.watch_dir.resolve()).as_posix())
+        translator = self._translator(language, command)
+        sent = translator.again(paragraphs)
+        translator.start(paragraphs)
+        return web.json_response({"sent": sent})
+
+    async def _handle_translation_models(self, request: web.Request) -> web.Response:
+        """The models the translation pane chooses among: ``{models, model}``, the names of the
+        entries of translation.models in the user's own file, and the one in use, or None
+        while none of them is. No command line is given. A paper whose own file sets
+        translation.command translates with that, and lists none."""
+        if self.config.translation_command is not None:
+            return web.json_response({"models": [], "model": None})
+        try:
+            models, model = translation_models()
+        except ValueError as error:
+            return web.json_response({"error": str(error)}, status=400)
+        names = [entry["name"] for entry in models]
+        return web.json_response({"models": names, "model": model if model in names else None})
+
+    async def _handle_translation_model(self, request: web.Request) -> web.Response:
+        """Choose the model that translates by its name, ``{name}`` and nothing else: the name
+        of an entry of translation.models in the user's own file, whose translation.model is
+        set to it, every other line of the file as it was. No route takes a command line, a
+        program or a model to build one from, so the page runs only what the user's file
+        lists. Kept translations stay, and new ones go to the chosen command."""
+        from .config import user_config_file
+
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or set(body) != {"name"} or not isinstance(body["name"], str):
+            return web.json_response({"error": "send only {name}, the name of an entry of translation.models"},
+                                     status=400)
+        name = body["name"]
+        if self.config.translation_command is not None:
+            paper = self.config.config_path.name if self.config.config_path is not None else DEFAULT_CONFIG_NAME
+            return web.json_response({"error": f"this paper's {paper} sets translation.command, which translates it"},
+                                     status=409)
+        try:
+            models, _ = translation_models()
+            if name not in [entry["name"] for entry in models]:
+                raise ValueError(f"{name} is not the name of an entry in translation.models")
+            _set_section_key(user_config_file(), "translation", "model", name)
+        except (ValueError, yaml.YAMLError) as error:
+            return web.json_response({"error": str(error)}, status=400)
+        except OSError as error:
+            return web.json_response({"error": f"could not save {user_config_file()}: {error}"}, status=500)
+        return web.json_response({"model": name})
+
     def _translator(self, language: str, command: list[str]) -> Translator:
-        """The translator for the configured language, instructions and command. Its store is
-        kept beside the comments; the reference term list it keeps as written is the one
-        guide() reads, beside the configuration file."""
+        """The translator for the configured language and instructions, which translates with
+        *command*: another command is taken by the same translator, whose job keeps the
+        paragraphs it is sending. Its store is kept beside the comments; the reference term
+        list it keeps as written is the one guide() reads, beside the configuration file."""
         instructions = self.config.translation_instructions
         current = self.translator
-        if current is None or (current.language, current.instructions, current.command) != (language, instructions, command):
+        if current is not None and (current.language, current.instructions) == (language, instructions):
+            current.use(command)
+        else:
             state = self.watch_dir / ".tex-mcp-web"
             config_dir = (self.config.config_path.resolve().parent
                           if self.config.config_path is not None else self.watch_dir)
@@ -3100,8 +3263,9 @@ class TexMcpWebServer:
 
     def _translation_help(self, language: str | None) -> list[str]:
         """What the translation pane says while translation is not set up: with no language,
-        what translation is; with a language, that no command is set. Then how to set it up,
-        by asking the agent or by hand."""
+        what translation is; with a language, that no command is set, or that none of the
+        models the user's file lists is chosen. Then how to set it up, by asking the agent or
+        by hand."""
         from .config import user_config_file
 
         paper = self.config.config_path or ".tex-mcp-web.yaml"
@@ -3112,6 +3276,14 @@ class TexMcpWebServer:
                     "Each paragraph is translated once and kept.",
                     "Ask your agent: set up translation to <your language>",
                     f"By hand: set translation.language in {paper}. Set translation.command there, {command}"]
+        try:
+            listed = bool(translation_models()[0])
+        except ValueError:
+            listed = False
+        if listed:
+            # The user's file lists models and none is chosen yet: the list is in the pane's head.
+            return ["No model is chosen, so nothing translates the source yet.",
+                    "Choose one in the list above."]
         return ["translation.command is not set, so nothing translates the source yet.",
                 f"Ask your agent: set up translation to {language}",
                 f"By hand: set translation.command in {paper}, {command}"]

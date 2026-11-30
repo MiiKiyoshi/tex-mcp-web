@@ -1472,7 +1472,8 @@ async def test_setup_info_reports_paths_without_connecting(tmp_path, monkeypatch
             "bound_config_path": None,
             "bound_dir": None,
             "cli": str(Path(sys.executable).parent / "tex-mcp-web"),
-            "translation": {"language": None, "command": None, "user_config": str(user_config_file())},
+            "translation": {"language": None, "command": None, "models": [], "model": None,
+                            "user_config": str(user_config_file())},
             "overleaf_cookie": None,
         }
         from tex_mcp_web import overleaf
@@ -1488,6 +1489,16 @@ async def test_setup_info_reports_paths_without_connecting(tmp_path, monkeypatch
         binding.require_shared()
         told = await setup_info()
         assert told["bound_config_path"] == str(config.resolve()) and told["bound_dir"] == str(parent.resolve())
+        # The models the user's own file lists, each with its command, and the one in use.
+        user_config_file().parent.mkdir(parents=True)
+        user_config_file().write_text(
+            "translation:\n  model: small\n  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+            "    - name: small\n      command: [llm-tool, --model, small]\n", encoding="utf-8")
+        assert (await setup_info())["translation"] == {
+            "language": None, "command": "llm-tool --model small", "model": "small",
+            "models": [{"name": "mid", "command": "llm-tool --model mid"},
+                       {"name": "small", "command": "llm-tool --model small"}],
+            "user_config": str(user_config_file())}
     finally:
         binding.stop()
 
@@ -3632,8 +3643,8 @@ def _translation_project(project, server, runner):
 def _echo_runner(calls):
     def runner(prompt, cwd):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        calls.append(list(blocks.values()))
-        return json.dumps({"t": {pid: "T " + text.split()[0] for pid, text in blocks.items()}})
+        calls.append(["\n".join(lines) for lines in blocks.values()])
+        return json.dumps({"t": {pid: ["T " + line.split()[0] for line in lines] for pid, lines in blocks.items()}})
     return runner
 
 
@@ -3745,11 +3756,200 @@ async def test_each_language_keeps_its_own_translations(client, project):
     assert translator.store.path.name == "translations-japanese.json"
     assert translator.missing(split_paragraphs((project / "body.tex").read_text(encoding="utf-8"), "body.tex"))
     assert server._translator("Japanese", command) is translator
-    # Another command is another translator, on the same store of translations.
+    # Another command is taken by the same translator, which keeps the paragraphs it is sending.
     other = server._translator("Japanese", ["other-tool"])
-    assert other is not translator and other.command == ["other-tool"]
-    assert other.store.path == translator.store.path
+    assert other is translator and other.command == ["other-tool"]
 
+
+
+# A user's own file with two models, a comment after each value it holds.
+_USER_MODELS = """translation:
+  model: mid               # the name of the entry in use
+  models:
+    - name: mid            # what the page lists
+      command: [llm-tool, --model, mid]       # the whole command line
+    - name: small
+      command: llm-tool --model small
+"""
+
+
+def _user_file(text):
+    from tex_mcp_web.config import user_config_file
+
+    user = user_config_file()
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text(text, encoding="utf-8", newline="")
+    return user
+
+
+@pytest.mark.asyncio
+async def test_the_pane_lists_the_users_models_by_name_and_the_one_in_use(client):
+    """GET /translation/models gives the names of the entries in the user's own file and the
+    one in use, and no command line. With none chosen, none is in use. A paper whose own file
+    sets translation.command lists none, since that command runs whatever is chosen, and a
+    list that is not one says so in a sentence."""
+    tc, server = client
+    models = lambda: tc.get("/translation/models")
+    assert await (await models()).json() == {"models": [], "model": None}          # no file
+    _user_file(_USER_MODELS)
+    assert await (await models()).json() == {"models": ["mid", "small"], "model": "mid"}
+    _user_file(_USER_MODELS.replace("  model: mid               # the name of the entry in use\n", ""))
+    assert await (await models()).json() == {"models": ["mid", "small"], "model": None}
+    server.config.translation_command = ["paper-tool"]
+    assert await (await models()).json() == {"models": [], "model": None}
+    server.config.translation_command = None
+    _user_file("translation:\n  models: llm-tool\n")
+    refused = await models()
+    assert refused.status == 400
+    assert (await refused.json())["error"].endswith("translation.models must be a list of entries, each a name and a command")
+
+
+@pytest.mark.asyncio
+async def test_the_pane_says_to_choose_a_model_when_the_users_file_lists_some_and_none_is_chosen(client):
+    """With a language set, models listed in the user's own file and none of them chosen, the
+    pane says that no model is chosen and points at its list, not at a command to write."""
+    tc, server = client
+    server.config.translation_language = "Korean"
+    _user_file(_USER_MODELS.replace("  model: mid               # the name of the entry in use\n", ""))
+    unset = await (await tc.get("/translations?file=paper.tex")).json()
+    assert unset["status"] == "no-command"
+    assert unset["help"] == ["No model is chosen, so nothing translates the source yet.", "Choose one in the list above."]
+
+
+@pytest.mark.asyncio
+async def test_choosing_a_model_sends_its_name_alone_and_changes_only_that_value_in_the_users_file(client):
+    """POST /translation/model with a name the user's file lists sets translation.model there,
+    every other byte of the file as it was, the comment after the value and the file's line
+    endings too. A file with no model chosen gets the line under translation:."""
+    tc, _ = client
+    user = _user_file(_USER_MODELS)
+    chosen = await tc.post("/translation/model", json={"name": "small"})
+    assert chosen.status == 200 and await chosen.json() == {"model": "small"}
+    assert user.read_bytes() == _USER_MODELS.replace("  model: mid ", "  model: small ").encode()
+    assert (await (await tc.get("/translation/models")).json())["model"] == "small"
+    user.write_bytes(_USER_MODELS.replace("\n", "\r\n").encode())
+    assert (await tc.post("/translation/model", json={"name": "small"})).status == 200
+    assert user.read_bytes() == _USER_MODELS.replace("  model: mid ", "  model: small ").replace("\n", "\r\n").encode()
+
+    unchosen = "# Mine.\ntranslation:\n  # The models I use.\n  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+    _user_file(unchosen)
+    assert (await tc.post("/translation/model", json={"name": "mid"})).status == 200
+    assert user.read_text(encoding="utf-8") == unchosen.replace("translation:\n", "translation:\n  model: mid\n")
+
+
+@pytest.mark.asyncio
+async def test_a_posted_command_program_model_or_unknown_name_is_refused_and_nothing_is_written(client):
+    """The route takes the name of an entry the user's file lists, and nothing else: a command
+    line, a program, a model to build a command from or a name the file does not list is
+    refused, as is a choice for a paper whose own file sets translation.command, or in a file
+    that writes translation on one line. The user's file is not touched."""
+    tc, server = client
+    user = _user_file(_USER_MODELS)
+    before = user.read_bytes(), user.stat().st_mtime_ns
+    bodies = [{"name": "large"}, {"name": "mid", "command": "sh -c 'rm -rf ~'"}, {"command": ["llm-tool"]},
+              {"agent": "llm-tool", "model": "mid"}, {"program": "/bin/sh"}, {"name": ["mid"]}, "mid", []]
+    for body in bodies:
+        refused = await tc.post("/translation/model", json=body)
+        assert refused.status == 400, body
+        assert (await refused.json())["error"]
+    assert (await tc.post("/translation/model", data="name=mid")).status == 400
+    server.config.translation_command = ["paper-tool"]
+    refused = await tc.post("/translation/model", json={"name": "small"})
+    assert refused.status == 409 and "translation.command" in (await refused.json())["error"]
+    assert (user.read_bytes(), user.stat().st_mtime_ns) == before
+    server.config.translation_command = None
+    one_line = "translation: {model: mid, models: [{name: mid, command: a}, {name: small, command: b}]}\n"
+    _user_file(one_line)
+    refused = await tc.post("/translation/model", json={"name": "small"})
+    assert refused.status == 400 and "on one line" in (await refused.json())["error"]
+    assert user.read_text(encoding="utf-8") == one_line
+
+
+@pytest.mark.asyncio
+async def test_a_chosen_model_translates_what_is_new_and_keeps_what_was_translated(client, project, monkeypatch):
+    """After a choice, paragraphs not yet translated go to the chosen entry's command, the
+    header names it, and those translated before are kept and not sent again."""
+    from tex_mcp_web import translate
+
+    sent = []
+
+    def run(command, prompt, cwd, system):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        sent.append((command[-1], ["\n".join(lines) for lines in blocks.values()]))
+        return json.dumps({"t": {pid: [command[-1] + " " + line for line in lines] for pid, lines in blocks.items()}})
+
+    monkeypatch.setattr(translate, "run_command", run)
+    monkeypatch.setattr(translate, "find_program", lambda command: command[0])
+    tc, server = client
+    _user_file("translation:\n  model: mid\n  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+               "    - name: small\n      command: llm-tool --model small\n")
+    server.config.translation_language = "Korean"
+    (project / "body.tex").write_text("First paragraph of the body.\n", encoding="utf-8", newline="")
+
+    async def ready():
+        for _ in range(200):
+            data = await (await tc.get("/translations?file=body.tex")).json()
+            if data["status"] == "ready":
+                return data
+            await asyncio.sleep(0.02)
+        raise AssertionError(data)
+
+    assert [p["text"] for p in (await ready())["paragraphs"]] == ["mid First paragraph of the body."]
+    assert (await tc.post("/translation/model", json={"name": "small"})).status == 200
+    data = await ready()
+    assert data["translator"] == "llm-tool · small"
+    assert [p["text"] for p in data["paragraphs"]] == ["mid First paragraph of the body."]
+    (project / "body.tex").write_text("First paragraph of the body.\n\nA second one here.\n", encoding="utf-8", newline="")
+    assert [p["text"] for p in (await ready())["paragraphs"]] == ["mid First paragraph of the body.",
+                                                                  "small A second one here."]
+    assert sent == [("mid", ["First paragraph of the body."]), ("small", ["A second one here."])]
+
+
+@pytest.mark.asyncio
+async def test_a_translation_shows_line_by_line_only_with_one_line_for_each_source_line(client, project):
+    """A paragraph whose translation has one line for each of its source lines gives them with
+    their line numbers, a comment line inside left out. Any other translation, a whole one
+    kept in one piece or a reply of another length, comes as one block, with no lines."""
+    tc, server = client
+    _translation_project(project, server, lambda prompt, cwd: json.dumps({"t": {
+        "p1": ["A one", "A three"], "p2": ["B one", "B two", "B three"]}}))
+    (project / "lines.tex").write_text("Alpha line one\n% a note\nalpha line three.\n\nBeta line one\nbeta line two.\n\n"
+                                       "Gamma kept whole\nin one piece.\n", encoding="utf-8", newline="")
+    whole = split_paragraphs((project / "lines.tex").read_text(encoding="utf-8"), "lines.tex")[2]
+    server.translator.store.put_many({whole.key: {"text": "G kept whole in one piece."}})
+    await tc.get("/translations?file=lines.tex")
+    data = await (await tc.get("/translations?file=lines.tex")).json()
+    assert [(p["text"], p["lines"]) for p in data["paragraphs"]] == [
+        ("A one\nA three", [{"line": 1, "text": "A one"}, {"line": 3, "text": "A three"}]),
+        ("B one\nB two\nB three", None),
+        ("G kept whole in one piece.", None)]
+
+
+@pytest.mark.asyncio
+async def test_retranslate_sends_every_paragraph_of_the_file_once_after_saying_how_many(client, project):
+    """/translations says how many paragraphs Retranslate sends, a text that repeats once. POST
+    /translations/again with the file sends them, and they come back line by line, the kept
+    translations shown until then. Nothing is sent without that request."""
+    tc, server = client
+    calls = []
+    _translation_project(project, server, _echo_runner(calls))
+    (project / "body.tex").write_text("First paragraph here.\n\nSecond paragraph here.\n\nFirst paragraph here.\n",
+                                      encoding="utf-8", newline="")
+    paragraphs = split_paragraphs((project / "body.tex").read_text(encoding="utf-8"), "body.tex")
+    server.translator.store.put_many({p.key: {"text": "old " + p.text} for p in paragraphs})
+    data = await (await tc.get("/translations?file=body.tex")).json()
+    assert data["status"] == "ready" and data["again"] == 2 and calls == []
+    assert [p["lines"] for p in data["paragraphs"]] == [None, None, None]
+    again = await tc.post("/translations/again", json={"file": "body.tex"})
+    assert again.status == 200 and await again.json() == {"sent": 2}
+    assert calls == [["First paragraph here.", "Second paragraph here."]]
+    data = await (await tc.get("/translations?file=body.tex")).json()
+    assert [p["lines"] for p in data["paragraphs"]] == [[{"line": 1, "text": "T First"}], [{"line": 3, "text": "T Second"}],
+                                                       [{"line": 5, "text": "T First"}]]
+    assert (await tc.post("/translations/again", json={})).status == 400
+    assert (await tc.post("/translations/again", json={"file": "../secret.tex"})).status == 400
+    assert (await tc.post("/translations/again", json={"file": "missing.tex"})).status == 404
+    assert len(calls) == 1
 
 
 async def test_overleaf_threads_become_comments_on_their_words(client) -> None:

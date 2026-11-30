@@ -2607,6 +2607,466 @@ def test_the_panels_left_edge_sets_its_width_and_keeps_it(tmp_path: Path) -> Non
         shared.stop()
 
 
+def paper_with_files(tmp_path: Path) -> SharedProjectServer:
+    """A built paper with a folder of its own beside it, as the file panel lists it."""
+    import pymupdf
+
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    (tmp_path / "sections").mkdir()
+    (tmp_path / "sections" / "intro.tex").write_text("Intro.\n", encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {available_port()}\n", encoding="utf-8")
+    return SharedProjectServer(load_config(config_path))
+
+
+# The boxes of the file panel, the workspace and the comment panel as [left, top, width, height],
+# with whether the file panel is open.
+LAYOUT_BOXES = '''const box = (selector) => {
+  const r = document.querySelector(selector).getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height].map(Math.round);
+};
+return {open: document.querySelector(".layout").classList.contains("files-open"),
+  pressed: document.querySelector("#files-btn").getAttribute("aria-pressed"),
+  files: box("#files-panel"), workspace: box("#workspace"), sidebar: box("#sidebar")};'''
+FILES_LISTED = 'return document.querySelector(\'#files-tree .files-entry[title="sections"]\') !== null'
+
+
+@needs_browser
+def test_the_folder_button_opens_the_files_beside_the_workspace_and_the_comments_keep_their_width(
+        tmp_path: Path) -> None:
+    """On a wide screen the folder button in the top bar opens the paper's files as a column at
+    the left. The workspace gives up the room, the Preview fits its narrower pane and Split's grip
+    still parts the panes, while the comment panel keeps the width it was given and the edge that
+    sets it. The button closes the column and gives the workspace its room back."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('localStorage.setItem("texMcpSidebarWidth", "500")')
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["sidebar"][2] == 500)
+        closed = browser.execute_script(LAYOUT_BOXES)
+        assert closed["open"] is False and closed["pressed"] == "false" and closed["files"][2] == 0
+        assert closed["workspace"][:3] == [0, closed["workspace"][1], 1000]
+
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        opened = browser.execute_script(LAYOUT_BOXES)
+        assert opened["open"] is True and opened["pressed"] == "true"
+        assert opened["files"][0] == 0 and opened["files"][2] == 240
+        assert opened["workspace"][0] == 240 and opened["workspace"][2] == 760
+        assert opened["sidebar"] == closed["sidebar"]
+        assert browser.execute_script(
+            'return getComputedStyle(document.querySelector("#sidebar-width-grip")).display') != "none"
+        # The Preview's page fits the narrower pane.
+        needs_page_image(browser)
+        wait_until(lambda: browser.execute_script(f'''{PREVIEW_PAGE}
+          const pane = document.querySelector("#pdf-pane").getBoundingClientRect();
+          return rect !== undefined && rect.left >= pane.left - 1 && rect.right <= pane.right + 1;'''))
+
+        # Split's grip parts the Preview and the Source within the workspace.
+        browser.execute_script('document.querySelector("[data-view=split]").click()')
+        wait_until(lambda: browser.execute_script(
+            'return getComputedStyle(document.querySelector("#source-pane")).display') != "none")
+        grip = browser.execute_script('''
+          const r = document.querySelector("#split-grip").getBoundingClientRect();
+          return {x: r.x + r.width / 2, y: r.y + r.height / 2,
+            before: document.querySelector("#pdf-pane").getBoundingClientRect().width};''')
+        browser.actions("pointer", "mouse", {"pointerType": "mouse"}) \
+            .pointer_move(round(grip["x"]), round(grip["y"])).pointer_down() \
+            .pointer_move(round(grip["x"] - 100), round(grip["y"]), duration=300).pointer_up().perform()
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#pdf-pane").getBoundingClientRect().width') < grip["before"] - 80)
+        assert round(browser.execute_script('return document.querySelector("#pdf-pane").getBoundingClientRect().left')) == 240
+
+        # The comment panel's edge still sets its width, and the workspace gives the room.
+        browser.execute_script('document.querySelector("#sidebar-width-grip").dispatchEvent('
+                               'new KeyboardEvent("keydown", {key: "ArrowLeft", bubbles: true, cancelable: true}))')
+        widened = browser.execute_script(LAYOUT_BOXES)
+        assert widened["sidebar"][2] == 540 and widened["files"][2] == 240 and widened["workspace"][2] == 720
+
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["files"][2] == 0)
+        again = browser.execute_script(LAYOUT_BOXES)
+        assert again["open"] is False and again["pressed"] == "false"
+        assert again["workspace"][0] == 0 and again["workspace"][2] == 960 and again["sidebar"][2] == 540
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_on_a_narrow_or_upright_screen_the_files_lie_over_the_workspace_and_go_once_a_file_is_chosen(
+        tmp_path: Path) -> None:
+    """Where the workspace stacks its panes, the open file panel lies over the workspace's left
+    side and takes no room: at 900px wide the comment panel stays beside the workspace, and on a
+    phone under it, each where it is with the panel closed. On a phone the panel comes back over
+    the workspace after a reload, and choosing a file opens it and closes the panel."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+
+        def toggled():
+            """The boxes with the panel open, and with it closed by the button and opened again."""
+            opened = browser.execute_script(LAYOUT_BOXES)
+            browser.execute_script('document.querySelector("#files-btn").click()')
+            closed = browser.execute_script(LAYOUT_BOXES)
+            browser.execute_script('document.querySelector("#files-btn").click()')
+            assert browser.execute_script(LAYOUT_BOXES) == opened
+            return opened, closed
+
+        def over_workspace(opened):
+            """The panel's box is the left of the workspace's, as tall as it, and drawn on top."""
+            files, workspace = opened["files"], opened["workspace"]
+            assert opened["open"] is True and files[2] == 240
+            assert [files[0], files[1], files[3]] == [workspace[0], workspace[1], workspace[3]]
+            assert browser.execute_script('''const r = document.querySelector("#files-panel").getBoundingClientRect();
+              return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest("#files-panel") !== null''')
+
+        # 900px wide: the panes stack, and the comment panel stays beside them.
+        browser.set_window_rect(x=0, y=0, width=900, height=700)
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["workspace"][0] == 0)
+        opened, closed = toggled()
+        over_workspace(opened)
+        assert opened["workspace"] == closed["workspace"] and opened["sidebar"] == closed["sidebar"]
+        assert opened["sidebar"][0] == opened["workspace"][2]
+
+        # A phone: the comment panel goes under the workspace, both the window's width.
+        browser.set_window_rect(x=0, y=0, width=500, height=900)
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES)["sidebar"][0] == 0)
+        opened, closed = toggled()
+        over_workspace(opened)
+        assert opened["workspace"] == closed["workspace"] and opened["sidebar"] == closed["sidebar"]
+        assert opened["workspace"][2] == opened["sidebar"][2] == browser.execute_script("return innerWidth")
+        assert opened["sidebar"][1] >= opened["workspace"][1] + opened["workspace"][3]
+
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        wait_until(lambda: browser.execute_script(LAYOUT_BOXES) == opened)
+        over_workspace(browser.execute_script(LAYOUT_BOXES))
+
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="paper.tex"]\').click()')
+        wait_until(lambda: browser.execute_script('''
+          const page = window.wrappedJSObject || window;
+          return page.ace?.edit("source-editor").getValue().includes("Hello world.");'''))
+        chosen = browser.execute_script(LAYOUT_BOXES)
+        assert chosen["open"] is False and chosen["pressed"] == "false" and chosen["files"][2] == 0
+        assert chosen["workspace"] == closed["workspace"] and chosen["sidebar"] == closed["sidebar"]
+        assert browser.execute_script('return localStorage.getItem("texMcpFilesPanel")') == "0"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+# The keys the file panel's tests press, as WebDriver names them.
+ARROW_LEFT, ARROW_UP, ARROW_RIGHT, ARROW_DOWN = "", "", "", ""
+DELETE, F2, F10 = "", "", ""
+# Where the keys are in the file panel: the row focused and the rows Tab reaches and the tree
+# marks selected, each by its path, and each row shown with whether it is open.
+TREE_KEYS = '''const rows = [...document.querySelectorAll('#files-tree [role="treeitem"]')];
+return {focus: document.activeElement.dataset?.path ?? document.activeElement.textContent,
+  tabbable: rows.filter((row) => row.tabIndex === 0).map((row) => row.dataset.path),
+  selected: rows.filter((row) => row.getAttribute("aria-selected") === "true").map((row) => row.dataset.path),
+  rows: rows.map((row) => [row.dataset.path, row.getAttribute("aria-expanded")])};'''
+FILE_MENU = 'return [...document.querySelectorAll(".files-menu [role=menuitem]")].map((item) => item.textContent)'
+
+
+def press(browser, *keys: str) -> None:
+    """Each key pressed and let go in turn, as by a keyboard."""
+    actions = browser.actions("key", "keyboard")
+    for key in keys:
+        actions.key_down(key).key_up(key)
+    actions.perform()
+
+
+@needs_browser
+def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> None:
+    """In the file panel the arrows move from row to row, right opens a folder and goes into it,
+    left goes back to the folder and closes it, Enter opens a file, F2 renames and Delete
+    deletes. Shift+F10 opens the row's menu with the keys in it, the arrows move through its
+    items and Escape gives the keys back to the row. One row at a time is reached by Tab and
+    marked selected, and the ⋯ at the top opens its menu from the keys too. Delete's question
+    says how many days the trash keeps a file, as the server's list gives it."""
+    from tex_mcp_web import files_panel
+
+    monkeypatch.setattr(files_panel, "TRASH_DAYS", 3)
+    shared = paper_with_files(tmp_path)
+    browser = None
+    state = lambda: browser.execute_script(TREE_KEYS)
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        # The paper's PDF, its build's other files and its settings are not listed.
+        assert state()["rows"] == [["sections", "false"], ["paper.tex", None]]
+        browser.execute_script('document.querySelector(\'#files-tree [tabindex="0"]\').focus()')
+        now = state()
+        assert now["focus"] == "sections" and now["tabbable"] == now["selected"] == ["sections"]
+
+        press(browser, ARROW_DOWN)
+        assert state()["focus"] == "paper.tex" and state()["tabbable"] == state()["selected"] == ["paper.tex"]
+        press(browser, ARROW_UP, ARROW_RIGHT)
+        wait_until(lambda: state()["rows"] == [["sections", "true"], ["sections/intro.tex", None], ["paper.tex", None]])
+        assert state()["focus"] == "sections"
+        press(browser, ARROW_RIGHT)
+        assert state()["focus"] == "sections/intro.tex"
+        press(browser, ARROW_LEFT)
+        assert state()["focus"] == "sections"
+        press(browser, ARROW_LEFT)
+        wait_until(lambda: state()["rows"] == [["sections", "false"], ["paper.tex", None]])
+        assert state()["focus"] == "sections" and state()["tabbable"] == ["sections"]
+
+        # Enter opens a file in the editor.
+        press(browser, ARROW_RIGHT, ARROW_RIGHT, chrome.ENTER)
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").value')
+                   == "sections/intro.tex")
+        browser.execute_script('document.querySelector(\'#files-tree [tabindex="0"]\').focus()')
+        assert state()["focus"] == "sections/intro.tex"
+
+        # F2 renames, and the keys stay on the row under its new name.
+        browser.execute_script('window.prompt = () => "sections/renamed.tex";')
+        press(browser, F2)
+        wait_until(lambda: (tmp_path / "sections" / "renamed.tex").is_file())
+        wait_until(lambda: state()["focus"] == "sections/renamed.tex")
+        # Delete asks, and goes on to the folder the row was in.
+        browser.execute_script('window.asked = []; window.confirm = (words) => window.asked.push(words) > 0;')
+        press(browser, DELETE)
+        wait_until(lambda: not (tmp_path / "sections" / "renamed.tex").exists())
+        assert list((tmp_path / ".tex-mcp-web" / "trash").rglob("renamed.tex"))
+        assert browser.execute_script("return window.asked") == [
+            "Delete sections/renamed.tex? It goes to .tex-mcp-web/trash in the paper, which is emptied after 3 days."]
+        wait_until(lambda: state()["focus"] == "sections")
+
+        # Shift+F10 opens the row's menu, with no delete for good in it.
+        press(browser, ARROW_DOWN)
+        if chrome.KIND == "safari":
+            # Shift+F10 pressed through Safari's driver opens no menu, so the page is handed the key.
+            browser.execute_script('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", '
+                                   '{key: "F10", shiftKey: true, bubbles: true, cancelable: true}))')
+        else:
+            browser.actions("key", "keyboard").key_down(chrome.SHIFT).key_down(F10).key_up(F10) \
+                .key_up(chrome.SHIFT).perform()
+        assert browser.execute_script(FILE_MENU) == ["Rename…", "Download", "Delete"]
+        assert browser.execute_script("return document.activeElement.textContent") == "Rename…"
+        press(browser, ARROW_DOWN)
+        assert browser.execute_script("return document.activeElement.textContent") == "Download"
+        press(browser, ARROW_UP, ARROW_UP)
+        assert browser.execute_script("return document.activeElement.textContent") == "Delete"
+        press(browser, chrome.ESCAPE)
+        assert browser.execute_script(FILE_MENU) == [] and state()["focus"] == "paper.tex"
+
+        # The ⋯ at the top, pressed from the keys, gives its menu the keys and takes them back.
+        browser.execute_script('document.querySelector("#files-root-more").focus()')
+        press(browser, chrome.ENTER)
+        assert browser.execute_script("return document.activeElement.textContent") == "New file…"
+        press(browser, chrome.ESCAPE)
+        assert browser.execute_script(FILE_MENU) == []
+        assert browser.execute_script("return document.activeElement.id") == "files-root-more"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_unsaved_edits_are_asked_about_once_before_another_file_opens_or_theirs_goes(tmp_path: Path) -> None:
+    """With unsaved edits in the editor, choosing another file asks first, and No keeps the edits
+    and opens nothing else, in no new tab either. Deleting the file the edits are to asks first
+    too, and Yes deletes it and shows the main file without asking a second time. Renaming the
+    main file with unsaved edits asks once as well, names it anew in the settings, builds the
+    paper from it and shows it in the editor and the list."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    shown = lambda: browser.execute_script('return document.querySelector("#source-file").value')
+    click = lambda selector: browser.execute_script(f"document.querySelector('{selector}').click()")
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        click("#files-btn")
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        click('#files-tree .files-entry[title="sections"]')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
+        click('#files-tree .files-entry[title="sections/intro.tex"]')
+        wait_until(lambda: shown() == "sections/intro.tex")
+        browser.execute_script('''const page = window.wrappedJSObject || window;
+          page.ace.edit("source-editor").insert("More. ");
+          page.asked = []; page.confirm = (words) => { page.asked.push(words); return false; };
+          page.opened = []; page.open = (...args) => { page.opened.push(args[0]); };''', sandbox=None)
+        wait_until(lambda: not browser.execute_script('return document.querySelector("#source-save-btn").disabled'))
+
+        click('#files-tree .files-entry[title="paper.tex"]')
+        wait_until(lambda: browser.execute_script("return window.asked.length") == 1)
+        time.sleep(0.3)
+        assert browser.execute_script("return window.asked") == ["Discard unsaved changes to sections/intro.tex?"]
+        assert browser.execute_script("return window.opened") == []
+        assert shown() == "sections/intro.tex"
+        assert "More. " in browser.execute_script('return (window.wrappedJSObject || window).ace.edit("source-editor").getValue()')
+
+        def delete_intro():
+            click('#files-tree .files-row[data-path="sections/intro.tex"] .files-more')
+            browser.execute_script('''[...document.querySelectorAll(".files-menu [role=menuitem]")]
+              .find((item) => item.textContent === "Delete").click()''')
+
+        delete_intro()
+        wait_until(lambda: browser.execute_script("return window.asked.length") == 2)
+        assert "unsaved changes to sections/intro.tex" in browser.execute_script("return window.asked[1]")
+        assert (tmp_path / "sections" / "intro.tex").is_file()
+        browser.execute_script("window.confirm = (words) => window.asked.push(words) > 0;")
+        delete_intro()
+        wait_until(lambda: not (tmp_path / "sections" / "intro.tex").exists())
+        wait_until(lambda: shown() == "paper.tex")
+        assert len(browser.execute_script("return window.asked")) == 3
+        assert browser.execute_script("return window.opened") == []
+
+        browser.execute_script('''const page = window.wrappedJSObject || window;
+          page.ace.edit("source-editor").insert("More. ");
+          page.prompt = () => "main.tex";''', sandbox=None)
+        wait_until(lambda: not browser.execute_script('return document.querySelector("#source-save-btn").disabled'))
+        browser.execute_script('document.querySelector(\'#files-tree [role="treeitem"][data-path="paper.tex"]\').focus()')
+        press(browser, F2)
+        wait_until(lambda: shown() == "main.tex" and browser.execute_script(FILES_LISTED.replace("sections", "main.tex")))
+        wait_until(lambda: (tmp_path / "main.pdf").is_file())
+        assert load_config(tmp_path / ".tex-mcp-web.yaml").main == "main.tex"
+        assert len(browser.execute_script("return window.asked")) == 4
+        assert "unsaved changes to paper.tex" in browser.execute_script("return window.asked[3]")
+        assert not (tmp_path / "paper.tex").exists() and shared.server.last_result.success
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+@chrome.not_in_safari("a drop made by a script carries files with no path behind them, which the page cannot read")
+def test_a_drop_says_how_many_files_it_left_out_and_the_list_shows_what_it_saved(tmp_path: Path) -> None:
+    """Files dropped on a folder that are none of the paper's are left out, and a line under the
+    search box says how many. What was saved before a name already there stopped the upload is
+    in the list too."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    drop = '''const transfer = new DataTransfer();
+      for (const [name, text] of arguments[0]) transfer.items.add(new File([text], name));
+      document.querySelector('#files-tree .files-row[data-path="sections"]').dispatchEvent(
+        new DragEvent("drop", {dataTransfer: transfer, bubbles: true, cancelable: true}));'''
+    listed = lambda path: browser.execute_script(
+        f'return document.querySelector(\'#files-tree .files-entry[title="{path}"]\') !== null')
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        browser.execute_script(drop, [[["a.png", "png"], [".DS_Store", "mac"]]])
+        wait_until(lambda: listed("sections/a.png"))
+        assert (tmp_path / "sections" / "a.png").read_bytes() == b"png"
+        assert not (tmp_path / "sections" / ".DS_Store").exists()
+        assert browser.execute_script('return document.querySelector("#files-status").textContent') \
+            == "Left out 1 file that is none of the paper's."
+
+        browser.execute_script("window.confirm = () => false;")
+        browser.execute_script(drop, [[["b.png", "png"], ["intro.tex", "again"]]])
+        wait_until(lambda: listed("sections/b.png"))
+        assert (tmp_path / "sections" / "intro.tex").read_text(encoding="utf-8") == "Intro.\n"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_a_folder_synced_with_overleaf_by_hand_offers_no_rename_or_move_until_it_is_disconnected(
+        tmp_path: Path, monkeypatch) -> None:
+    """In a folder whose files sync with Overleaf by hand, the file panel opened with the page
+    learns once the files follow Overleaf, and offers no Rename in a row's menu, no row to drag
+    onto a folder and no F2, which says why instead. Disconnected, it offers them again."""
+    import asyncio
+    import threading
+    from aiohttp.test_utils import TestServer
+    from tests.test_overleaf_sync import BODY, FIGURE, MAIN, PROJECT_ID, FakeOverleaf
+    from tex_mcp_web import overleaf
+
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    fake = FakeOverleaf()
+    site = TestServer(fake.app, loop=loop)
+    asyncio.run_coroutine_threadsafe(site.start_server(), loop).result(10)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
+    monkeypatch.delenv(overleaf.COOKIE_ENV, raising=False)
+    overleaf.save_cookie(fake.cookie)
+    (tmp_path / "tex").mkdir()
+    (tmp_path / "main.tex").write_text(MAIN, encoding="utf-8")
+    (tmp_path / "tex" / "body.tex").write_text(BODY, encoding="utf-8")
+    (tmp_path / "fig").mkdir()
+    (tmp_path / "fig" / "plot.png").write_bytes(FIGURE)
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: main.tex\nport: {port}\n"
+                           f"overleaf: http://127.0.0.1:{site.port}/project/{PROJECT_ID}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    draggable = lambda: browser.execute_script(
+        'return [...document.querySelectorAll("#files-tree .files-row")].map((row) => row.draggable)')
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.navigate(base)
+        # The panel opens with the page, and lists the files before the files follow Overleaf.
+        browser.execute_script('localStorage.setItem("texMcpFilesPanel", "1")')
+        browser.refresh()
+        wait_until(lambda: "is in sync with Overleaf" in browser.execute_script(
+            'return document.querySelector("#overleaf-git-state").textContent'), timeout=20)
+        wait_until(lambda: draggable() and not any(draggable()))
+        browser.execute_script('document.querySelector(\'#files-tree .files-row[data-path="main.tex"] .files-more\').click()')
+        assert browser.execute_script(FILE_MENU) == ["Download", "Delete"]
+        browser.execute_script('''window.prompted = 0; window.prompt = () => { window.prompted += 1; return null; };
+          document.querySelector('#files-tree [role="treeitem"][data-path="main.tex"]').focus();''')
+        press(browser, F2)
+        assert browser.execute_script("return window.prompted") == 0
+        assert "syncs with Overleaf" in browser.execute_script('return document.querySelector("#files-status").textContent')
+
+        browser.execute_script('window.confirm = () => true; document.querySelector("#settings-btn").click()')
+        browser.execute_script('document.querySelector("#overleaf-disconnect-btn").click()')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#overleaf-status").textContent')
+                   == "Disconnected.")
+        wait_until(lambda: draggable() and all(draggable()))
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+        asyncio.run_coroutine_threadsafe(site.close(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)
+
+
 @chrome.not_in_safari("no touch input or touch emulation in safaridriver")
 @needs_browser
 def test_a_finger_on_a_field_keeps_an_iphone_from_zooming_into_it(tmp_path: Path) -> None:
@@ -7531,13 +7991,14 @@ def test_go_to_definition_follows_input_ref_and_cite(tmp_path: Path) -> None:
 
 @needs_browser
 def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: Path, monkeypatch) -> None:
-    """Each translated paragraph shows its source lines, the paragraph under the editor's
-    cursor is marked and brought into view, and the type size steps and is kept."""
+    """Each source line's translation shows on a line of its own beside the line's number, the
+    paragraph under the editor's cursor is marked and brought into view, Sync scrolls the
+    translation with the editor and is kept, and so is the type size."""
     import pymupdf
 
     def translated(command, prompt, cwd, system):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        return json.dumps({"t": {pid: "T " + text for pid, text in blocks.items()}})
+        return json.dumps({"t": {pid: ["T " + line for line in lines] for pid, lines in blocks.items()}})
 
     monkeypatch.setattr("tex_mcp_web.translate.run_command", translated)
     paragraphs = "\n\n".join(f"Paragraph number {n} has words\nacross two lines." for n in range(40))
@@ -7579,12 +8040,18 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         """) == ["ko", "keep-all"]
 
         labels = browser.execute_script("""
-          return [...document.querySelectorAll(".translation-line")].slice(0, 2).map((x) => x.textContent);
+          return [...document.querySelectorAll(".translation-line")].slice(0, 4).map((x) => x.textContent);
         """)
-        assert labels == ["4\u20135", "7\u20138"]
-        # A paragraph's title says what a click on it does.
-        assert browser.execute_script('return document.querySelector(".translation-para").title') == \
-            "Open paper.tex:4-5 in the editor"
+        assert labels == ["4", "5", "7", "8"]
+        assert browser.execute_script("""
+          return [...document.querySelector(".translation-para").querySelectorAll(".translation-text")]
+            .map((x) => x.textContent);
+        """) == ["T Paragraph number 0 has words", "T across two lines."]
+        # A paragraph's title, and a line's, says what a click on it does.
+        assert browser.execute_script("""
+          const item = document.querySelector(".translation-para");
+          return [item.title, item.querySelectorAll(".translation-row")[1].title];
+        """) == ["Open paper.tex:4-5 in the editor", "Open paper.tex:5 in the editor"]
         # The pane's head says what translates, in small dim type, with the whole command as its title.
         assert browser.execute_script("""
           const tool = document.querySelector("#translation-tool");
@@ -7593,9 +8060,6 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
           return [tool.textContent, tool.title, Math.abs(parseFloat(style.fontSize) - fine) < 0.05,
                   style.color === getComputedStyle(document.querySelector("#translation-page")).color];
         """) == ["llm-tool \u00b7 mid", "llm-tool --model mid", True, True]
-        assert browser.execute_script(
-            'return document.querySelector(".translation-text").textContent;'
-        ) == "T Paragraph number 0 has words\nacross two lines."
 
         def marked():
             return browser.execute_script("""
@@ -7603,8 +8067,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
               if (!item) return null;
               const body = document.querySelector("#translation-body").getBoundingClientRect();
               const box = item.getBoundingClientRect();
-              return [item.querySelector(".translation-line").textContent,
-                      box.top >= body.top && box.bottom <= body.bottom];
+              return [`${item.dataset.start}\u2013${item.dataset.end}`, box.top >= body.top && box.bottom <= body.bottom];
             """)
 
         def go_to(line):
@@ -7619,6 +8082,24 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         wait_until(lambda: marked() == ["4\u20135", True])
         go_to(6)                                                       # the blank line between
         wait_until(lambda: marked() is None)
+
+        # With Sync checked, the line at the top of the editor comes to the top of the translation.
+        top_line = """
+          const editor = (window.wrappedJSObject || window).ace.edit("source-editor");
+          const body = document.querySelector("#translation-body").getBoundingClientRect();
+          const row = [...document.querySelectorAll(".translation-row")]
+            .find((item) => item.getBoundingClientRect().bottom > body.top + 9);
+          return [editor.getFirstVisibleRow() + 1, Number(row.dataset.line)];
+        """
+        scroll = ('(window.wrappedJSObject || window).ace.edit("source-editor")'
+                  '.scrollToLine(arguments[0], false, false, () => {});')
+        browser.execute_script(scroll, script_args=[70])
+        wait_until(lambda: browser.execute_script(top_line)[0] == 71)
+        assert browser.execute_script(top_line)[1] < 60                # Sync is off: the translation stays
+        browser.execute_script('document.querySelector("#translation-sync").click();')
+        wait_until(lambda: browser.execute_script(top_line) == [71, 71])
+        browser.execute_script(scroll, script_args=[74])
+        wait_until(lambda: browser.execute_script(top_line) == [75, 76])   # 75 is the blank line between
 
         def size():
             return browser.execute_script(
@@ -7636,6 +8117,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         wait_until(lambda: browser.execute_script(
             'return document.querySelectorAll(".translation-para").length === 40;'))
         assert size() == before + 1
+        assert browser.execute_script('return document.querySelector("#translation-sync").checked;') is True
 
         # The server started again and the command's program is not there: the head says so,
         # on its one line, and the translations made before still show.
@@ -7650,7 +8132,7 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
         assert browser.execute_script(head) == tall
         assert browser.execute_script(
             'return document.querySelector(".translation-text").textContent;'
-        ) == "T Paragraph number 0 has words\nacross two lines."
+        ) == "T Paragraph number 0 has words"
     finally:
         if browser is not None:
             browser.quit()
@@ -7670,7 +8152,7 @@ def test_the_translation_says_what_it_waits_for_until_there_is_a_pdf(tmp_path: P
 
     def translated(command, prompt, cwd, system):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
-        return json.dumps({"t": {pid: "T " + text for pid, text in blocks.items()}})
+        return json.dumps({"t": {pid: ["T " + line for line in lines] for pid, lines in blocks.items()}})
 
     monkeypatch.setattr("tex_mcp_web.translate.run_command", translated)
     gate = threading.Event()
@@ -7739,6 +8221,109 @@ def test_the_translation_says_what_it_waits_for_until_there_is_a_pdf(tmp_path: P
             'return document.querySelectorAll(".translation-para.on-page").length;') == 2, timeout=60)
     finally:
         gate.set()
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_translation_pane_chooses_a_model_by_name_and_retranslates_after_saying_how_many(
+        tmp_path: Path, monkeypatch) -> None:
+    """The pane lists the models of the user's own file by name, the one in use chosen. Choosing
+    another writes its name there, and new paragraphs go to it while those translated before
+    stay. A translation kept in one piece shows as one block until Retranslate, which says how
+    many paragraphs it sends before it sends them. A model that names no entry says so in the
+    pane, and the list still chooses one."""
+    import pymupdf
+
+    from tex_mcp_web import translate
+    from tex_mcp_web.config import user_config_file
+    from tex_mcp_web.translate import split_paragraphs
+
+    sent = []
+
+    def translated(command, prompt, cwd, system):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        sent.append((command[-1], len(blocks)))
+        return json.dumps({"t": {pid: [command[-1] + " " + line for line in lines] for pid, lines in blocks.items()}})
+
+    monkeypatch.setattr(translate, "run_command", translated)
+    monkeypatch.setattr(translate, "find_program", lambda command: command[0])
+    user = user_config_file()
+    user.parent.mkdir(parents=True)
+    models = ("translation:\n  model: mid   # in use\n  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+              "    - name: small\n      command: llm-tool --model small\n")
+    user.write_text(models, encoding="utf-8")
+    source = ("\\documentclass{article}\n\\begin{document}\n\nThe first paragraph has words\nover two lines.\n\n"
+              "The second paragraph has words\nover two lines too.\n\n\\end{document}\n")
+    (tmp_path / "paper.tex").write_text(source, encoding="utf-8")
+    kept = split_paragraphs(source, "paper.tex")[0]
+    (tmp_path / ".tex-mcp-web").mkdir()
+    (tmp_path / ".tex-mcp-web" / "translations-korean.json").write_text(json.dumps(
+        {kept.key: {"text": "Kept in one piece.", "at": "2026-01-01T00:00:00+00:00"}}), encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\ntranslation:\n  language: Korean\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#translation-btn").textContent;')
+                   == "Translation: Korean")
+        script('document.querySelector("#translation-btn").click();'
+               'document.querySelector(".view-tab[data-view=split]").click();')
+        shown = """return [...document.querySelectorAll(".translation-para")].map((item) =>
+          [...item.querySelectorAll(".translation-text")].map((text) => text.textContent));"""
+        wait_until(lambda: script(shown) == [["Kept in one piece."], ["mid The second paragraph has words",
+                                                                      "mid over two lines too."]])
+        picker = """const select = document.querySelector("#translation-model");
+          return [select.hidden, [...select.options].map((option) => option.textContent), select.value,
+                  document.querySelector("#translation-tool").hidden];"""
+        wait_until(lambda: script(picker) == [False, ["mid", "small"], "mid", True])
+
+        choose = """const select = document.querySelector("#translation-model");
+          select.value = arguments[0]; select.dispatchEvent(new Event("change"));"""
+        script(choose, script_args=["small"])
+        wait_until(lambda: user.read_text(encoding="utf-8") == models.replace("model: mid ", "model: small "))
+        (tmp_path / "paper.tex").write_text(
+            source.replace("\\end{document}", "A third paragraph comes last.\n\n\\end{document}"), encoding="utf-8")
+        wait_until(lambda: script(shown)[2:] == [["small A third paragraph comes last."]])
+        assert script(shown)[:2] == [["Kept in one piece."], ["mid The second paragraph has words",
+                                                              "mid over two lines too."]]
+        assert sent == [("mid", 1), ("small", 1)]
+
+        # Retranslate says how many it sends, and sends nothing until the reader agrees.
+        again = 'document.querySelector("#translation-again-btn")'
+        assert script(f"return {again}.textContent;") == "Retranslate"
+        script("window.asked = []; window.confirm = (words) => { window.asked.push(words); return false; };"
+               f"{again}.click();")
+        assert script("return window.asked;") == [
+            "Send all 3 paragraphs of paper.tex to llm-tool \u00b7 small to translate them again, line by line?"]
+        script(f"window.confirm = (words) => window.asked.push(words) > 0; {again}.click();")
+        wait_until(lambda: script(shown) == [["small The first paragraph has words", "small over two lines."],
+                                             ["small The second paragraph has words", "small over two lines too."],
+                                             ["small A third paragraph comes last."]])
+        assert sent[2:] == [("small", 3)]
+
+        # A model that names no entry says so, and the list chooses one that is there.
+        user.write_text(models.replace("model: mid ", "model: large "), encoding="utf-8")
+        script('document.querySelector("#translation-file").dispatchEvent(new Event("change"));')
+        wait_until(lambda: script('return document.querySelector("#translation-body").textContent;').endswith(
+            "translation.model is large, which is not the name of an entry in translation.models"))
+        wait_until(lambda: script(picker)[:3] == [False, ["mid", "small"], ""])
+        script(choose, script_args=["mid"])
+        wait_until(lambda: len(script(shown)) == 3)
+        assert "model: mid " in user.read_text(encoding="utf-8")
+    finally:
         if browser is not None:
             browser.quit()
         shared.stop()

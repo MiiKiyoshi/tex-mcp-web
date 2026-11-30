@@ -106,6 +106,65 @@ class TestConfig:
         with pytest.raises(ValueError, match=re.escape(str(user))):
             module.translation_command(paper)
 
+    def test_the_command_that_runs_is_the_papers_else_the_chosen_model_else_the_users_command(self):
+        """The paper's own translation.command runs when it sets one. Otherwise the user's own
+        file decides: the entry of translation.models that translation.model names, and with no
+        model chosen, translation.command there. Each entry is a name and a command line in
+        the forms translation.command takes."""
+        from tex_mcp_web import config as module
+
+        user = module.user_config_file()
+        user.parent.mkdir(parents=True)
+        paper = Config.from_dict({"main": "a.tex", "translation": {"language": "Korean"}})
+        user.write_text("translation:\n"
+                        "  models:\n"
+                        "    - name: mid\n"
+                        "      command: llm-tool --model mid\n"
+                        "    - name: small\n"
+                        "      command: [llm-tool, --model, small]\n"
+                        "  command: user-tool --model=mid\n", encoding="utf-8")
+        assert module.translation_command(paper) == ["user-tool", "--model=mid"]
+        assert module.translation_models() == ([{"name": "mid", "command": ["llm-tool", "--model", "mid"]},
+                                                {"name": "small", "command": ["llm-tool", "--model", "small"]}], None)
+        user.write_text("translation:\n  model: small\n" + user.read_text(encoding="utf-8").split("\n", 1)[1],
+                        encoding="utf-8")
+        assert module.translation_command(paper) == ["llm-tool", "--model", "small"]
+        assert module.translation_models()[1] == "small"
+        own = Config.from_dict({"main": "a.tex", "translation": {"language": "Korean", "command": ["paper-tool"]}})
+        assert module.translation_command(own) == ["paper-tool"]
+
+    def test_a_model_that_names_no_entry_or_an_entry_that_is_not_one_is_said_in_one_sentence(self):
+        """A translation.model that names no entry stops translation with a sentence that says
+        so, rather than another command running in its place, and so does an entry without a
+        name or a command line, or two entries of one name."""
+        import re
+
+        from tex_mcp_web import config as module
+
+        user = module.user_config_file()
+        user.parent.mkdir(parents=True)
+        paper = Config.from_dict({"main": "a.tex", "translation": {"language": "Korean"}})
+        entries = "  models:\n    - name: mid\n      command: llm-tool --model mid\n"
+        user.write_text("translation:\n  model: large\n" + entries + "  command: user-tool\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{user}: translation.model is large, "
+                                                       "which is not the name of an entry in translation.models")):
+            module.translation_command(paper)
+        broken = {
+            "  models:\n    - name: mid\n": "translation.models: mid has no command",
+            "  models:\n    - command: llm-tool\n": "translation.models: entry 1 has no name",
+            "  models:\n    - llm-tool --model mid\n": "translation.models: entry 1 has no name",
+            entries + "    - name: mid\n      command: other-tool\n": "translation.models: two entries are named mid",
+            "  models: llm-tool\n": "translation.models must be a list of entries, each a name and a command",
+            "  models:\n    - name: mid\n      command: {run: llm-tool}\n":
+                "translation.models: the command of mid must be a command line",
+        }
+        for text, said in broken.items():
+            user.write_text("translation:\n" + text, encoding="utf-8")
+            with pytest.raises(ValueError, match=re.escape(f"{user}: {said}")):
+                module.translation_command(paper)
+            with pytest.raises(ValueError, match=re.escape(f"{user}: {said}")):
+                module.translation_models()
+
     def test_translation_must_be_a_mapping_with_a_language(self):
         with pytest.raises(ValueError):
             Config.from_dict({"main": "a.tex", "translation": "Korean"})

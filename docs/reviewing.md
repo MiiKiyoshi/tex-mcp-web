@@ -237,6 +237,32 @@ A browser extension that adds Vim keys to web pages takes Escape and Ctrl+[ befo
 does and moves the focus out of it, which leaves the editor in Insert mode. Turn such an
 extension off for the review page's address.
 
+## Files
+
+The folder button at the left of the top bar opens the paper's files as a tree. It lists the
+folders and the files whose names match the `watch` or `overleaf_add` patterns in the
+[configuration](configuration.md), which by default are the paper's sources and figures. Names
+that start with a dot, such as `.tex-mcp-web.yaml` and git's folder, and what the build leaves,
+such as its log and the compiled PDF, are not listed, and the page does not read or change them.
+A folder renamed, moved or deleted takes everything in it along, those files too.
+
+Click a file to open it: a source opens in the editor, an image or a PDF over the page, and any
+other file in a new tab. A row's ⋯, or a right click, renames, downloads or deletes it, and the
+⋯ at the top makes a file or a folder or uploads files. Drop files or folders from your computer
+onto a folder to upload them there, and drag a row onto a folder to move it. A file the tree
+does not list, such as the `.DS_Store` a Mac puts in every folder, is left out of an upload, and
+a line under the search box says how many were. A deleted file goes to `.tex-mcp-web/trash` in
+the paper's folder and stays there for seven days.
+
+In the tree, the up and down arrows move from row to row, the right arrow opens a folder and the
+left arrow closes it or goes to the folder a row is in. Enter opens a file, F2 renames it, Delete
+deletes it, and the context menu key or Shift+F10 opens its menu.
+
+Renaming, moving or deleting the file open in the editor with unsaved changes asks first. Renaming
+or moving the main file names it anew in `.tex-mcp-web.yaml`, and the main file cannot be deleted.
+While the files sync with Overleaf by hand or live, the tree offers no Rename and no moving, since
+Overleaf would take a renamed file for a deleted one and a new one.
+
 ## Settings and the ⋯ menu
 
 Open **Settings** with the gear button in the top bar or **Settings…** in the ⋯ menu. The page
@@ -288,17 +314,30 @@ as in **Translation: Korean**, and is checked while the translation is shown. Ot
 reads **Translation…**, and the pane explains how to set translation up.
 
 In Split, **Translation in Split** in Settings places the translation. Drag the dividers to
-resize the panes. Each placement keeps its own sizes, and the page remembers them. Each
-paragraph shows its source lines, the paragraphs on the current PDF page are marked, and the
-one at the editor's cursor is highlighted and scrolled into view. The **A−** and **A+**
-buttons change the text size.
+resize the panes. Each placement keeps its own sizes, and the page remembers them. The
+paragraphs on the current PDF page are marked, and the one at the editor's cursor is
+highlighted and scrolled into view. The **A−** and **A+** buttons change the text size.
 
-The command in `translation.command` does the translation, as the
-[configuration](configuration.md) describes. The pane's header names its program and model,
-and shows the full command when you point at it. Nothing is translated until a language and a
-command are set, and until then the pane says which is missing. The easiest way to set them is
-to ask your agent to set up translation to your language. It proposes a command from the
-installed tool's own help and tests it before saving it.
+Each line of a paragraph is translated on a line of its own, shown beside the source line's
+number, and clicking it shows that line in the editor. With **Sync** checked, the translation
+scrolls with the editor, keeping the editor's top line at its own top, and the browser
+remembers the choice. A paragraph whose translation does not have one line for each of its
+source lines shows it as one block beside the paragraph's lines. That happens when the model
+answers with another number of lines, when the paragraph's lines were broken differently after
+it was translated, and for a translation kept in one piece, as earlier versions made them.
+**Retranslate** in the header asks you first, naming how many paragraphs it sends, and then
+sends every paragraph of the file shown to be translated again, line by line. The translations
+kept stay until the new ones arrive.
+
+The command that translates is set as the [configuration](configuration.md) describes. The
+pane's header names its program and model, and shows the full command when you point at it.
+When your own config file lists models, the header lists them by name instead, the one in use
+chosen. Choosing another one sends the paragraphs not yet translated to it, and the
+translations kept stay. Your agent adds a model to the list when you ask it to. Nothing is
+translated until a language and a command are set, and until then the pane says which is
+missing. The easiest way to set them is to choose a language when your agent sets up the
+folder, or to ask it at any time to set up translation to your language. It proposes a
+command from the installed tool's own help and tests it before saving it.
 
 A coding agent's command can send its own instructions and your instruction files along with
 every paragraph, many times the size of the text itself. The agent measures what the command

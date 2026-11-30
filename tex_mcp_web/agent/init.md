@@ -54,8 +54,7 @@ its connection has been verified.
 - Page token: off by default. Every account on a machine can reach the page's port, so on a
   machine that other people log in to, such as a lab server, the page token keeps them out.
 - Translation: `setup_info()` reports it under `translation`. It is off while `language` is
-  unset. Do not ask about it here; set it up only when the user asks for it, as the last
-  section describes.
+  unset. Confirm asks about it with the other choices.
 
 ## 2. Confirm
 
@@ -64,13 +63,14 @@ language. Write nothing until the user has answered: a request to set up, such a
 init" or "do it yourself", answers none of these choices. When your client has a tool that
 lets the user pick among options, ask every choice with it, the default first: where the
 paper is, where its files go, the page's port, page token on or off, By hand or Live, which
-guideline. Put all the choices that are known at once into one call. What the user
-types, such as a project's link or a folder's path, is asked in plain chat and never as an
-option to fill in. Without such a tool, show the choices as briefly as this:
+guideline, translation. Put all the choices that are known at once into one call. What the
+user types, such as a project's link or a folder's path, is asked in plain chat and never as
+an option to fill in. Without such a tool, show the choices as briefly as this:
 
     paper      : paper2/main.tex
     page       : http://localhost:8765
     page token : off  (on: the page opens only from its link, for a machine others log in to)
+    translation: off  (Korean: each paragraph of the source shown in Korean beside it)
 
 When the folder has a paper, add one more line that asks whether it is also an Overleaf
 project, and continue with "Start from Overleaf" if the user gives its link:
@@ -85,8 +85,11 @@ one line on its purpose taken from its first lines, and make none the default. U
 token, ask whether other people can log in to this machine. With the token on, the page opens
 only from a link carrying a token that only this account can read; the link is needed once
 per browser, after which the plain address works there as a bookmark. With it off, the plain
-address opens the page for anyone on the machine, as it does on a personal computer. Ask
-once, and do not ask again about a choice the user has already approved.
+address opens the page for anyone on the machine, as it does on a personal computer. Under
+translation, offer off, the default, and the language the user writes to you in, unless the
+paper is written in it; the user types any other language in chat. A language chosen here is
+set up after the config is written, as "Set up translation" describes. Ask once, and do not
+ask again about a choice the user has already approved.
 
 ## 3. Write
 
@@ -106,6 +109,9 @@ file. Stop if it selects another file. Inspect the resulting values after the ch
 In this setup, use `init --force` only after confirming that the existing config is in a
 parent directory and creating a local config is authorized. It creates the local config
 without changing the parent. Do not use it to replace an existing local config.
+
+If the user chose a language for translation, follow "Set up translation" once the config is
+written, and then verify.
 
 ## Start from Overleaf
 
@@ -202,23 +208,26 @@ that `tex-mcp-web link` prints in the paper's folder, which they open once in ea
 Do not mention the checks you ran. If the MCP process still has to be restarted, tell the
 user that one action and why it is needed. If the user did not connect Overleaf here, say
 in one line that they can ask you to at any time, or press Connect Overleaf in the page's
-top bar (in the ⋯ menu on a phone). If translation is off, say so in one line, and say that they can ask
-you to turn it on, for example with "set up translation to Korean". With the plugin
-installed, a Claude Code session started in this folder later listens on its own.
+top bar (in the ⋯ menu on a phone). If the user left translation off, say in one line that
+they can ask you to turn it on at any time, for example with "set up translation to Korean".
+With the plugin installed, a Claude Code session started in this folder later listens on its
+own.
 
 ## Set up translation
 
-Follow these steps when the user asks for translation, during init or at any other time,
-for example "set up translation to Korean". The page then shows each paragraph of the
-source in that language, beside the text.
+Follow these steps when the user chose a language in Confirm, or asks for translation at any
+other time, for example "set up translation to Korean". The page then shows each paragraph of
+the source in that language, beside the text.
 
-1. Call `setup_info()`. Read its `translation` part: `language`, `command`, and
-   `user_config`, the path of the user's own config file.
+1. Call `setup_info()`. Read its `translation` part: `language`; `command`, the command line
+   that translates now; `models`, the entries of `translation.models` in the user's own config
+   file, each a `name` and its `command`; `model`, the name of the entry chosen there; and
+   `user_config`, the path of that file.
 2. Open the paper's config file, `discovered_config_path`, with your file tools. If it is
    null, set up review first with the sections above, then come back here. Under
-   `translation:`, write `language:` with the language the user named. If the user gave
-   rules for the translation, such as terms to keep in English, also write `instructions:`,
-   one rule per line. `tex-mcp-web config` does not set these keys.
+   `translation:`, write `language:` with the language the user chose or named. If the user
+   gave rules for the translation, such as terms to keep in English, also write
+   `instructions:`, one rule per line. `tex-mcp-web config` does not set these keys.
 3. If `command` is already set, measure it as step 6 describes. If it sends little more than
    the request, go to step 8. If it sends many times the request, tell the user how much
    each run carries and offer to build the line again from step 5.
@@ -238,11 +247,11 @@ source in that language, beside the text.
      many runs. Turn both off: load no settings or instruction files, and give the run a
      short system prompt of its own in place of the tool's.
 
-   Read the tool's help first (`<tool> --help`, and the help of the subcommand that runs
-   once), and take each flag from it under the name this version uses. Take the model name
-   from the help or from the tool's list of models. Start the line with the tool's full path
-   from `command -v <tool>`, because the server runs with a short PATH of its own. On
-   Windows, write the path as Windows names it, with forward slashes, such as
+   Find the options that do these in the tool's own help, and in the help of its command that
+   runs once, and write each under the name this version gives it. Take the model's name from
+   the help or from the tool's list of models. Start the line with the tool's full path from
+   `command -v <tool>`, because the server runs with a short PATH of its own. On Windows,
+   write the path as Windows names it, with forward slashes, such as
    `C:/Users/me/.local/bin/tool.exe` (`cygpath -m "$(command -v <tool>)"` in Git Bash, or
    `where <tool>`).
 6. Test the line once by sending a one-line request on standard input, for example
@@ -255,12 +264,27 @@ source in that language, beside the text.
    instructions or the user's files: change the line and measure again.
 7. Show the user the exact line, say in a few words that a larger model costs more because a
    paper has hundreds of paragraphs, and ask one short question with this line as the
-   default. When the user agrees, write the line to the user's own file, `user_config`, as
-   `command:` under `translation:`, creating the file if it does not exist. A command there
-   serves every paper. If the line contains `#` or `: `, write it as a YAML list instead, one
-   word per item.
-8. Tell the user which line does the translation and which file contains it, and that they
-   can change its model there. Then tell them to reload the page.
+   default. When the user agrees, add the line to the user's own file, `user_config`, as an
+   entry of `models` under `translation:`, and set `model:` there to the entry's name. Name
+   the entry after the model, as the line names it, since the translation pane lists the
+   entries by name. Write `command:` as a YAML list, one word per item. Create the file if it
+   does not exist, and leave everything else in it as it is. An entry there serves every
+   paper.
+
+       translation:
+         model: <the model's name>
+         models:
+           - name: <the model's name>
+             command:
+               - <the tool's full path>
+               - <the next word of the line>
+
+8. Tell the user which model translates and which file lists it, and that the translation
+   pane's list chooses among its entries. When the page is open, tell them to reload it.
+
+To add another model later, build and test its line as steps 5 and 6 describe, ask as step 7
+does, and add it as another entry of `models`. Set `model` to it only when the user wants it
+to translate from now on.
 
 The server reads the paper's config file again each time it is saved, and the user's file
 each time the page asks for a translation, so neither needs a restart.

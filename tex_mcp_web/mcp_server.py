@@ -1255,22 +1255,28 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
     async def setup_info() -> str:
         """Report setup paths, the existing binding with the paper's folder it serves, the
         guidelines to choose from, the path of the tex-mcp-web command, whether translation
-        is set up, and whether the reviewer's Overleaf cookie is saved, without connecting or
-        changing files."""
+        is set up and with which models, and whether the reviewer's Overleaf cookie is saved,
+        without connecting or changing files."""
         import yaml
 
-        from .config import Config, find_config, list_guidelines, load_config, translation_command, user_config_file
+        from .config import (Config, find_config, list_guidelines, load_config, translation_command,
+                             translation_models, user_config_file)
         from .mcp_client import CLI
 
         discovered = find_config(binding.start_dir)
         bound = binding.bound_config_path()
-        # The language from the paper's config, the command from it or from the user's own
-        # config file, and that file's path, where a command for every paper goes.
+        # The language from the paper's config; the command that translates, from it or from
+        # the user's own config file; the models that file lists, each a name and its command,
+        # and the name of the one chosen there; and that file's path, where they go.
         try:
             paper = Config(main="main.tex") if discovered is None else load_config(discovered)
             command = translation_command(paper)
-            translation: dict[str, Any] = {"language": paper.translation_language,
-                                           "command": None if command is None else shlex.join(command)}
+            models, model = translation_models()
+            translation: dict[str, Any] = {
+                "language": paper.translation_language,
+                "command": None if command is None else shlex.join(command),
+                "models": [{"name": entry["name"], "command": shlex.join(entry["command"])} for entry in models],
+                "model": model}
         except (OSError, TypeError, ValueError, yaml.YAMLError) as error:
             translation = {"error": str(error)}
         translation["user_config"] = str(user_config_file())

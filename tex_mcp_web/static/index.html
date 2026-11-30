@@ -18,6 +18,7 @@
 <body>
 <div id="app">
   <header class="topbar">
+    <button id="files-btn" type="button" title="Files" aria-label="Files" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
     <h1>tex-mcp-web</h1>
     <span id="main-file" class="main-file">—</span>
     <nav class="view-tabs" aria-label="Workspace view">
@@ -66,6 +67,20 @@
   </div>
 
   <main class="layout view-pdf">
+    <!-- The paper's folder (page/files.js), shown by the folder button in the top bar. -->
+    <aside id="files-panel" aria-label="Files">
+      <div class="files-head">
+        <span class="files-icon kind-folder" aria-hidden="true"></span>
+        <b id="files-root">Files</b>
+        <span id="files-count" class="files-count"></span>
+        <button id="files-root-more" class="files-more" type="button" title="New file, new folder, upload" aria-label="Folder menu" aria-haspopup="menu">⋯</button>
+        <input id="files-upload-input" type="file" multiple hidden>
+      </div>
+      <label class="files-search"><span class="files-icon" aria-hidden="true"></span>
+        <input id="files-search" type="search" placeholder="Search file names" aria-label="Search file names"></label>
+      <p id="files-status" class="files-status" role="status" hidden></p>
+      <div id="files-tree" role="tree" aria-label="Paper files"></div>
+    </aside>
     <div id="workspace">
       <section id="pdf-pane">
         <div id="pdf-viewer">
@@ -116,7 +131,10 @@
           <select id="translation-file" aria-label="Source file to translate">
             <option value="">Auto</option>
           </select>
-          <span id="translation-page"></span><span id="translation-status"></span><span id="translation-tool"></span>
+          <span id="translation-page"></span><span id="translation-status"></span><label class="translation-sync" title="Scroll the translation with the editor"><input id="translation-sync" type="checkbox"> Sync</label><span id="translation-tool"></span>
+          <!-- The models of the user's own config file, by name, when it lists any. -->
+          <select id="translation-model" aria-label="Model that translates" hidden></select>
+          <button id="translation-again-btn" type="button" title="Translate every paragraph of this file again, line by line" hidden>Retranslate</button>
           <button id="translation-font-smaller-btn" type="button" title="Smaller translation text" aria-label="Smaller translation text"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18 8 6l5 12M4.8 14h6.4M15 12h6"/></svg></button>
           <button id="translation-font-larger-btn" type="button" title="Larger translation text" aria-label="Larger translation text"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18 8 6l5 12M4.8 14h6.4M15 12h6M18 9v6"/></svg></button></div>
         <div id="translation-body"></div>
