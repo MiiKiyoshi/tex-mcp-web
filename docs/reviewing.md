@@ -244,7 +244,9 @@ folders and the files whose names match the `watch` or `overleaf_add` patterns i
 [configuration](configuration.md), which by default are the paper's sources and figures. Names
 that start with a dot, such as `.tex-mcp-web.yaml` and git's folder, and what the build leaves,
 such as its log and the compiled PDF, are not listed, and the page does not read or change them.
-A folder renamed, moved or deleted takes everything in it along, those files too.
+A folder renamed, moved or deleted takes everything in it along, those files too. On a wide
+screen, drag the panel's right edge to widen it for long names; a double click on the edge gives
+back the usual width, and the browser keeps the width you set.
 
 Click a file to open it: a source opens in the editor, an image or a PDF over the page, and any
 other file in a new tab. A row's ⋯, or a right click, renames, downloads or deletes it, and the
