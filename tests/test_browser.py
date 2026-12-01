@@ -7015,7 +7015,7 @@ def test_the_more_menu_updates_the_install_and_says_what_is_left(tmp_path: Path,
     ran = []
 
     async def latest(self):
-        return newest["version"]
+        return newest["version"], None
 
     async def run(self):
         ran.append(True)
