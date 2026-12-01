@@ -3095,8 +3095,10 @@ def test_the_bars_keep_icons_and_words_in_the_middle_and_the_editor_names_its_fi
     middle of its button, and the tabs have as much room above their words as below. The
     editor's bar names the file open, which the file panel chooses, with the status right after
     it, and in an editor narrowed by the file panel both end in an ellipsis before a button
-    leaves the row. Settings draws the layout picture as wide as the form, every pane's name
-    whole, and Reset dimmed while there is nothing to reset."""
+    leaves the row. The file panel's words take the page's sizes, as Settings scales them, and
+    its search and the translation's lists are drawn as the comment panel's fields. Settings
+    draws the layout picture as wide as the form, every pane's name whole, and Reset dimmed
+    while there is nothing to reset."""
     shared = paper_with_files_and_a_language(tmp_path)
     browser = None
     try:
@@ -3123,6 +3125,22 @@ def test_the_bars_keep_icons_and_words_in_the_middle_and_the_editor_names_its_fi
         assert bar["file"] == "paper.tex" and 0 <= bar["gap"] <= 12 and bar["row"] and not bar["cut"]
         browser.execute_script('document.querySelector("#files-btn").click()')
         wait_until(lambda: browser.execute_script(FILES_LISTED))
+        # The file panel's words take the page's sizes, which Settings scales: the names that of
+        # the comments' search, the sizes that of the tabs in the top bar.
+        sizes = '''const size = (selector) => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
+          return [".files-entry", ".files-head b", ".files-search input", ".comment-search", ".files-size", ".files-count",
+            ".topbar .view-tab"].map(size);'''
+        for scale in ("1", "1.3"):
+            browser.execute_script(f'document.documentElement.style.setProperty("--text-scale", "{scale}")')
+            name, head, search, comments, size, count, tab = browser.execute_script(sizes)
+            assert name == head == search == comments and size == count == tab and tab > 11
+        browser.execute_script('document.documentElement.style.removeProperty("--text-scale")')
+        # The file panel's search and the translation's lists are drawn as the comment panel's fields.
+        assert len(set(browser.execute_script('''return ["#files-search", "#translation-file", "#translation-model",
+          "#comment-search", "#comment-filter"].map((selector) => {
+            const s = getComputedStyle(document.querySelector(selector));
+            return [s.borderTopWidth, s.borderTopStyle, s.borderTopColor, s.borderTopLeftRadius].join(" ");
+          });'''))) == 1
         browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections"]\').click()')
         wait_until(lambda: browser.execute_script(
             'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
