@@ -18,14 +18,24 @@
 // it did; refreshSources(), after the files change; unsaved(), the file the editor holds unsaved
 // edits to, or null; letGo(path), which tells the editor that the reader agreed to lose the
 // edits to *path*, and null that the panel is done with them; and resized(), after the panel
-// opens or closes. It gives attach() and refresh().
+// opens or closes or its width changes. It gives attach() and refresh().
+//
+// On a wide screen the panel's right edge is dragged to widen or narrow it, as the comment
+// panel's left edge is, from NARROWEST to half the window. The arrows on the focused edge step
+// it, Home to the widest and End to the narrowest, and a double click gives back the width
+// style.css sets. The browser keeps the width.
 
 import { $, h } from "../shared/dom.js";
 import { responseError } from "../shared/comment-api.js";
+import { follow, stepped } from "../shared/panel-grips.js";
 
 const IMAGE_TYPES = /\.(png|jpe?g|gif|svg|webp)$/i;
 const DRAG_TYPE = "application/x-tex-mcp-path";
 const ITEM = '[role="treeitem"]';
+// The panel's width as style.css reads it, and where the browser keeps it.
+const WIDTH = "--tex-mcp-files-width";
+const WIDTH_KEPT = "texMcpFilesWidth";
+const NARROWEST = 160;
 
 export function createFiles({ openSource, refreshSources, unsaved, letGo, resized }) {
   // The files listed, by path too; the folders open; the menu shown; the row the keys are on;
@@ -538,7 +548,54 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
     if (open) refresh().catch((error) => console.error(error));
   }
 
+  // ----- the panel's width -----
+
+  function setWidth(pixels) {
+    const width = Math.round(Math.max(NARROWEST, Math.min(pixels, window.innerWidth * 0.5)));
+    $(".layout").style.setProperty(WIDTH, `${width}px`);
+    return width;
+  }
+
+  function keepWidth(pixels) {
+    try { localStorage.setItem(WIDTH_KEPT, String(pixels)); } catch { /* per-viewer only */ }
+  }
+
+  function attachWidthGrip() {
+    let kept = 0;
+    try { kept = Number(localStorage.getItem(WIDTH_KEPT)); } catch { /* the width style.css sets */ }
+    if (kept > 0) setWidth(kept);
+    const grip = $("#files-width-grip");
+    grip.addEventListener("pointerdown", (down) => {
+      const left = $("#files-panel").getBoundingClientRect().left;
+      let pixels = null;
+      grip.classList.add("dragging");
+      document.body.classList.add("sidebar-resizing");
+      follow(grip, down, (pointer) => {
+        pixels = setWidth(pointer.x - left);
+        resized();
+      }, () => {
+        grip.classList.remove("dragging");
+        document.body.classList.remove("sidebar-resizing");
+        if (pixels !== null) keepWidth(pixels);
+        resized();
+      });
+    });
+    grip.addEventListener("keydown", (event) => {
+      const wanted = stepped(event, "ArrowRight", "ArrowLeft", $("#files-panel").getBoundingClientRect().width);
+      if (wanted === null) return;
+      event.preventDefault();
+      keepWidth(setWidth(wanted));
+      resized();
+    });
+    grip.addEventListener("dblclick", () => {
+      try { localStorage.removeItem(WIDTH_KEPT); } catch { /* per-viewer only */ }
+      $(".layout").style.removeProperty(WIDTH);
+      resized();
+    });
+  }
+
   function attach() {
+    attachWidthGrip();
     $("#files-btn").addEventListener("click", () => setOpen(!$(".layout").classList.contains("files-open")));
     // A press by keys, which clicks with no pointer, gives the menu the keys.
     $("#files-root-more").addEventListener("click", (event) =>

@@ -2624,6 +2624,68 @@ FILES_LISTED = 'return document.querySelector(\'#files-tree .files-entry[title="
 
 
 @needs_browser
+def test_the_file_panel_is_widened_by_its_right_edge_and_keeps_its_width(tmp_path: Path) -> None:
+    """On a wide screen the file panel's right edge is dragged to widen it, as the comment
+    panel's left edge is. The keys on the focused edge step it, Home to half the window and End
+    to the narrowest, the browser keeps the width across a reload, and a double click gives back
+    the usual width and forgets the kept one. Where the panel lies over the workspace, its edge
+    is not offered."""
+    shared = paper_with_files(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        width = 'return document.querySelector("#files-panel").getBoundingClientRect().width'
+        stored = 'return Number(localStorage.getItem("texMcpFilesWidth"))'
+        assert browser.execute_script(width) == 240
+        grip = browser.execute_script('''
+          const box = document.querySelector("#files-width-grip").getBoundingClientRect();
+          return {x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2)};''')
+        browser.actions("pointer", "mouse", {"pointerType": "mouse"}).pointer_move(grip["x"], grip["y"]).pointer_down() \
+            .pointer_move(grip["x"] + 120, grip["y"], duration=200).pointer_up().perform()
+        wait_until(lambda: browser.execute_script(stored) > 0)
+        dragged = browser.execute_script(width)
+        assert abs(dragged - 360) <= 3 and abs(browser.execute_script(stored) - dragged) <= 1
+        assert browser.execute_script('''return [document.body.classList.contains("sidebar-resizing"),
+          document.querySelector("#files-width-grip").classList.contains("dragging")]''') == [False, False]
+        # The workspace beside it narrows by as much.
+        assert abs(browser.execute_script('return document.querySelector("#workspace").getBoundingClientRect().left')
+                   - browser.execute_script('return document.querySelector("#files-panel").getBoundingClientRect().right')) <= 2
+
+        keyed = browser.execute_script('''
+          const grip = document.querySelector("#files-width-grip");
+          const width = () => document.querySelector("#files-panel").getBoundingClientRect().width;
+          grip.focus();
+          return ["ArrowRight", "ArrowLeft", "ArrowLeft", "Home", "End", "ArrowRight"].map((key) => {
+            grip.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles: true, cancelable: true}));
+            return [width(), Number(localStorage.getItem("texMcpFilesWidth"))];
+          });''')
+        widest = round(browser.execute_script("return innerWidth") * 0.5)
+        assert [round(shown) for shown, _ in keyed] == [round(dragged) + 40, round(dragged), round(dragged) - 40, widest, 160, 200]
+        assert all(abs(shown - kept) <= 1 for shown, kept in keyed)
+        browser.refresh()
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        wait_until(lambda: browser.execute_script(width) == 200)
+        browser.execute_script('document.querySelector("#files-width-grip").dispatchEvent(new MouseEvent("dblclick", {bubbles: true}))')
+        assert [browser.execute_script(width), browser.execute_script('return localStorage.getItem("texMcpFilesWidth")')] == [240, None]
+
+        browser.set_window_rect(x=0, y=0, width=900, height=1000)
+        wait_until(lambda: browser.execute_script(
+            'return getComputedStyle(document.querySelector("#files-width-grip")).display') == "none")
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_the_folder_button_opens_the_files_beside_the_workspace_and_the_comments_keep_their_width(
         tmp_path: Path) -> None:
     """On a wide screen the folder button in the top bar opens the paper's files as a column at

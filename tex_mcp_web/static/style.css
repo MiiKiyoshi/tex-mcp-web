@@ -377,9 +377,11 @@ button {
 }
 .layout.sidebar-collapsed { grid-template-columns: 1fr; }
 /* The file panel, when the folder button opens it: on a wide screen a column of its own at the
-   left, the workspace and the comment panel beside it as they were. */
+   left, the workspace and the comment panel beside it as they were. Its right edge is dragged to
+   widen or narrow it there (page/files.js), as the comment panel's left edge is. */
 #files-panel { display: none; }
 .layout.files-open #files-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -387,9 +389,18 @@ button {
   background: var(--bg-elev);
   font-size: var(--text-small);
 }
+.files-width-grip { display: none; }
 @media (width > 950px) and (orientation: landscape) {
-  .layout.files-open { grid-template-columns: 240px minmax(0, 1fr) min(var(--tex-mcp-sidebar-width, 380px), 70vw); }
-  .layout.files-open.sidebar-collapsed { grid-template-columns: 240px minmax(0, 1fr); }
+  .layout.files-open { grid-template-columns: min(var(--tex-mcp-files-width, 240px), 50vw) minmax(0, 1fr)
+    min(var(--tex-mcp-sidebar-width, 380px), 70vw); }
+  .layout.files-open.sidebar-collapsed { grid-template-columns: min(var(--tex-mcp-files-width, 240px), 50vw) minmax(0, 1fr); }
+  .layout.files-open:not(.arranged) .files-width-grip {
+    display: block; position: absolute; top: 0; bottom: 0; right: -4px; width: 7px; z-index: 5;
+    cursor: col-resize; touch-action: none;
+  }
+  .files-width-grip:hover, .files-width-grip:focus-visible, .files-width-grip.dragging {
+    background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 5px, transparent 5px);
+  }
 }
 /* Where the workspace stacks its panes (950px, as page/workspace.js reads it) or the comment
    panel goes under it, the file panel lies over the workspace's left side instead, out of the
