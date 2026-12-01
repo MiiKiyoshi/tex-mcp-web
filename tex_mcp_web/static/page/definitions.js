@@ -1,8 +1,8 @@
 // Go to definition, and back. createDefinitions takes ace(), the Ace editor; sourcePath(), the
-// open file; openSource(path, line); and setSourceStatus(text, kind). It gives go(), back(), and
-// attachBack(editor), for Ctrl+O with Vim keys.
+// open file; sourceFiles(), the source files the editor opens; openSource(path, line); and
+// setSourceStatus(text, kind). It gives go(), back(), and attachBack(editor), for Ctrl+O with
+// Vim keys.
 
-import { $ } from "../shared/dom.js";
 import { vimCommandMode } from "./vim-keys.js";
 
 // gd with Vim keys, or F12, goes from what the cursor is on to where it is defined: from
@@ -11,7 +11,7 @@ import { vimCommandMode } from "./vim-keys.js";
 // \cite{a,b} it is the name under the cursor. The open file is searched first.
 const DEFINED = /\\(input|include|subfile|ref|cref|Cref|eqref|autoref|pageref|nameref|cite|citep|citet|parencite|textcite)\*?(?:\[[^\]]*\])*\{([^}]*)\}/g;
 
-export function createDefinitions({ ace, sourcePath, openSource, setSourceStatus }) {
+export function createDefinitions({ ace, sourcePath, sourceFiles, openSource, setSourceStatus }) {
 
   // Each jump to a definition leaves its starting place here, and Ctrl+T or Ctrl+O with Vim
   // keys, or Shift+F12, goes back to the last one, as Vim's tag stack does.
@@ -61,7 +61,7 @@ export function createDefinitions({ ace, sourcePath, openSource, setSourceStatus
       if (column <= at + part.length) break;
       at += part.length + 1;
     }
-    const files = Array.from($("#source-file").options, (option) => option.value);
+    const files = sourceFiles();
     if (["input", "include", "subfile"].includes(command)) {
       const file = [name, `${name}.tex`].find((path) => files.includes(path));
       if (file === undefined) setSourceStatus(`${name} is not among the source files`);

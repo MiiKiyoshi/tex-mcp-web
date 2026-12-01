@@ -45,11 +45,6 @@ button {
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
 }
-.topbar h1 {
-  font-size: 0.9rem;
-  margin: 0;
-  font-weight: 600;
-}
 .topbar .main-file {
   font-family: var(--mono);
   font-size: var(--text-fine);
@@ -60,11 +55,12 @@ button {
   align-self: stretch;
   margin: -0.2rem 0;
 }
+/* A clear border above as thick as the line under the tab shown keeps the words in the middle. */
 .topbar .view-tab {
   min-width: 4rem;
   padding: 0.2rem 0.65rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  border: 2px solid transparent;
+  border-width: 2px 0;
   border-radius: 0;
   color: var(--fg-dim);
   background: transparent;
@@ -91,8 +87,8 @@ button {
 }
 .topbar button:hover { background: var(--accent-soft); }
 .narrow-icon { display: none; }
-#more-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
-#more-btn svg, #settings-btn svg { display: block; }
+#files-btn, #more-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
+#files-btn svg, #more-btn svg, #settings-btn svg { display: block; }
 .more { position: relative; display: inline-flex; }
 /* Who is in the Overleaf project: a face per person, a list of where they are. */
 .overleaf-live { position: relative; display: inline-flex; }
@@ -158,15 +154,18 @@ button {
 /* The translation's setting and the picture of the panes lay out as the others do, each heading
    and what it sets in the form's column. */
 #translation-place, #layout-place { display: contents; }
-/* The picture of the panes in Settings (page/arrangement.js): a box for each pane, moved by a
-   drag or by the arrow keys, and a dashed box where a dragged one would go. */
-.arrange { position: relative; width: 320px; height: 150px; margin: 0.3rem 0 0.4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); touch-action: none; }
+/* The picture of the panes in Settings (page/arrangement.js), as wide as the form: a box for each
+   pane, moved by a drag or by the arrow keys, and a dashed box where a dragged one would go. A
+   name too long for its box ends in an ellipsis. */
+.arrange { position: relative; height: 150px; margin: 0.3rem 0 0.4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); touch-action: none; }
 .arrange-box { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elev); color: var(--fg); font-size: var(--text-fine); text-align: center; cursor: grab; user-select: none; }
+.arrange-box span { overflow: hidden; padding: 0 0.2rem; text-overflow: ellipsis; white-space: nowrap; }
 .arrange-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
 .arrange-box.dragging { z-index: 3; cursor: grabbing; opacity: 0.85; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
 .arrange-box.target { z-index: 1; border: 2px dashed var(--accent); background: transparent; }
 .arrange-hint { margin: 0 0 0.4rem; color: var(--fg-dim); font-size: var(--text-fine); }
-#arrange-reset-btn { margin-left: 0.3rem; font-size: var(--text-fine); }
+#arrange-reset-btn { align-self: flex-start; font-size: var(--text-fine); }
+#arrange-reset-btn:disabled { cursor: default; opacity: 0.5; }
 .overleaf-direct { display: flex; flex-direction: column; gap: 0.4rem; }
 .overleaf-direct[hidden], #settings-dialog [hidden] { display: none; }
 #overleaf-connect { padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
@@ -249,7 +248,10 @@ button {
 .workspace-grip[aria-orientation="horizontal"]::after { width: 32px; height: 3px; }
 .workspace-grip:hover::after, .workspace-grip:focus-visible::after,
 .workspace-grip.dragging::after { background: var(--accent); }
-/* A narrow editor takes its buttons onto a second row rather than past its edge. */
+/* The open file and what the editor last said of it at the start of the bar, the buttons at its
+   end. The file and the status take the room they need from what is left, and in a narrow
+   editor both end in an ellipsis before a button leaves the row. An editor too narrow for the
+   buttons takes them onto a second row rather than past its edge. */
 .source-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -260,14 +262,14 @@ button {
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }
-.source-file-pick .pick-name { font: var(--text-small) var(--mono); }
-.source-toolbar select {
-  min-width: 12rem;
-  max-width: 50%;
-  padding: 0.2rem 0.35rem;
-  border: 1px solid var(--border);
-  border-radius: 3px;
+.source-file {
+  flex: 1 1 3rem;
+  min-width: 3rem;
+  max-width: max-content;
+  overflow: hidden;
   font: var(--text-small) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .source-toolbar button,
 .translation-head button {
@@ -297,17 +299,18 @@ button {
 .more-menu [role="menuitemcheckbox"] { display: flex; justify-content: space-between; gap: 1rem; }
 .more-menu [role="menuitemcheckbox"][aria-checked="true"]::after { content: "\2713"; color: var(--accent); }
 .source-status {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  max-width: max-content;
   overflow: hidden;
   color: var(--fg-dim);
   font: var(--text-body) var(--mono);
-  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .source-status.dirty { color: var(--warn); }
 .source-status.conflict { color: var(--err); }
+#source-comment-btn { margin-left: auto; }
 #source-editor {
   flex: 1;
   min-height: 0;
@@ -468,7 +471,6 @@ button {
 
 @media (max-width: 780px) {
   .layout { grid-template-columns: minmax(0, 1fr) min(var(--tex-mcp-sidebar-width, 300px), 70vw); }
-  .topbar h1 { display: none; }
 }
 
 @media (max-width: 560px), (orientation: portrait) {
@@ -489,7 +491,7 @@ button {
   /* One row on a phone, as on the HTML review page: the tabs narrow, the status takes small
      type, and Compile and Note draw as icons. */
   .topbar { flex-wrap: nowrap; gap: 0.4rem; padding: 0.3rem 0.5rem; }
-  .topbar .main-file, .topbar h1 { display: none; }
+  .topbar .main-file { display: none; }
   .topbar .view-tab { min-width: 0; padding: 0.2rem 0.45rem; }
   .topbar .compile-status { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-fine); }
   .topbar .actions { gap: 0.3rem; }
@@ -521,11 +523,7 @@ button {
   .source-toolbar button { padding: 0.2rem 0.25rem; }
   .source-toolbar button svg { width: 14px; height: 14px; }
   .source-status { order: 2; flex: 0 0 auto; font-size: var(--text-fine); }
-  /* The room the row has to spare goes between the file and the buttons, which keep to
-     the right beside Saved. */
-  #source-comment-btn { margin-left: auto; }
-  .source-file-pick { flex: 0 1 8rem; min-width: 3rem; }
-  .source-toolbar select { width: 100%; min-width: 0; max-width: none; height: 24px; padding: 0 0.2rem; }
+  .source-file { font-size: var(--text-fine); }
 }
 
 /* An iPhone zooms the whole page into a field smaller than 16px the moment it takes the

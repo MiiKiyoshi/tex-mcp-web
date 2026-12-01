@@ -19,7 +19,6 @@
 <div id="app">
   <header class="topbar">
     <button id="files-btn" type="button" title="Files" aria-label="Files" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
-    <h1>tex-mcp-web</h1>
     <span id="main-file" class="main-file">—</span>
     <nav class="view-tabs" aria-label="Workspace view">
       <button class="view-tab active" type="button" data-view="pdf">Preview</button>
@@ -96,7 +95,7 @@
            aria-valuemin="15" aria-valuemax="85" aria-valuenow="50" title="Drag to resize"></div>
       <section id="source-pane" aria-label="Source editor">
         <div class="source-toolbar">
-          <span class="pick source-file-pick"><span id="source-file-name" class="pick-name" aria-hidden="true"></span><select id="source-file" aria-label="Source file"></select></span>
+          <span id="source-file" class="source-file"></span>
           <span id="source-status" class="source-status">Open Source to edit</span>
           <button id="source-comment-btn" type="button" disabled title="Select source text to comment" aria-label="Select source text to comment"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6M9 10h6"/></svg></button>
           <!-- Pressed, a comment on the selected source text starts a thread for Overleaf: what is
@@ -266,7 +265,8 @@
     <div id="layout-place" hidden>
       <h4>Layout</h4>
       <div id="layout-arrange" class="arrange" role="group" aria-label="Where the panes stand" aria-describedby="layout-hint"></div>
-      <p id="layout-hint" class="arrange-hint">Drag a box to a column's edge to give it a column of its own, or onto the upper or lower half of another box to stack it there. The arrow keys move a focused box between columns and up or down its stack. <button id="arrange-reset-btn" type="button">Reset</button></p>
+      <p id="layout-hint" class="arrange-hint">Drag a box to a column's edge to give it a column of its own, or onto the upper or lower half of another box to stack it there. The arrow keys move a focused box between columns and up or down its stack.</p>
+      <button id="arrange-reset-btn" type="button">Reset</button>
     </div>
     <!-- Theme, text size, the key that sends a comment, the key letters on a comment's buttons
          and where the editor holds its cursor, filled in by shared/settings.js. -->

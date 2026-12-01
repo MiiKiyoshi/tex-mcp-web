@@ -21,7 +21,7 @@
 // column), selectQuote(quote, first, last)); markComments(), applyLeaf(), for the leaf beside
 // + Comment, and scheduleCompletions(delay).
 
-import { $, h, clear } from "../shared/dom.js";
+import { $ } from "../shared/dom.js";
 import { createListeners } from "../shared/listeners.js";
 import { RING_AT } from "../shared/comment-keys.js";
 import { responseError } from "../shared/comment-api.js";
@@ -86,6 +86,8 @@ export function createSourceEditor({
     sourceRevision: null,
     sourceDirty: false,
     sourceLoading: false,
+    // The source files the editor opens, as the server lists them.
+    sourceFiles: [],
     // The file whose unsaved edits the reader agreed in the file panel to lose, while the panel
     // renames, moves or deletes it: no other file opening in its place asks about them again.
     letGo: null,
@@ -104,7 +106,8 @@ export function createSourceEditor({
   });
   const completion = createCompletion({ sourcePath: () => state.sourcePath });
   const definitions = createDefinitions({
-    ace: () => state.editor, sourcePath: () => state.sourcePath, openSource, setSourceStatus,
+    ace: () => state.editor, sourcePath: () => state.sourcePath, sourceFiles: () => state.sourceFiles, openSource,
+    setSourceStatus,
   });
 
   // The words a PDF shows and the TeX that prints them differ in spacing, in ties, in words
@@ -253,7 +256,6 @@ export function createSourceEditor({
     }
     if (!force && state.sourceDirty && path !== state.sourcePath && state.letGo !== state.sourcePath
         && !confirm(`Discard unsaved changes to ${state.sourcePath}?`)) {
-      showSourceFile(state.sourcePath);
       return false;
     }
 
@@ -285,11 +287,7 @@ export function createSourceEditor({
     const response = await fetch("/sources");
     if (!response.ok) throw new Error(await responseError(response));
     const result = await response.json();
-    const select = $("#source-file");
-    clear(select);
-    for (const path of result.files) {
-      select.appendChild(h("option", { value: path, text: path }));
-    }
+    state.sourceFiles = result.files;
     if (result.files.length === 0) {
       state.editor.setReadOnly(true);
       setSourceStatus("No watched source files");
@@ -301,15 +299,13 @@ export function createSourceEditor({
       : result.files.includes(result.main_file)
         ? result.main_file
         : result.files[0];
-    showSourceFile(preferred);
     if (preferred !== state.sourcePath) await openSource(preferred);
   }
 
-  // The file list's choice, and on a touch screen the name drawn in the bar's own type under
-  // the list, which lies over it, clear, and still opens on a tap.
+  // The open file's path at the start of the bar; the file panel opens another.
   function showSourceFile(path) {
-    $("#source-file").value = path;
-    $("#source-file-name").textContent = path.split("/").pop();
+    $("#source-file").textContent = path;
+    $("#source-file").title = path;
   }
 
 
@@ -575,7 +571,7 @@ export function createSourceEditor({
 
   async function sourceChanged(message) {
     // A file the list does not hold yet is new: the list is read again.
-    if (state.editor && ![...$("#source-file").options].some((option) => option.value === message.path)) {
+    if (state.editor && !state.sourceFiles.includes(message.path)) {
       await refreshSourceFiles();
     }
     await handleSourceChanged(message);
@@ -623,9 +619,6 @@ export function createSourceEditor({
     $("#source-comment-btn").addEventListener("click", commentSourceSelection);
     $("#source-pdf-btn").addEventListener("click", () => {
       showSourceSelectionInPdf();
-    });
-    $("#source-file").addEventListener("change", (event) => {
-      openSource(event.target.value).catch((error) => alert(`Could not open source: ${error.message}`));
     });
   }
 

@@ -24,7 +24,7 @@ overleaf: https://www.overleaf.com/project/0123456789abcdef01234567
 |---|---|---|
 | `main` | `main.tex` | The top-level source file that is compiled into the PDF, relative to the paper's folder. |
 | `dir` | This file's folder | The paper's folder, relative to this file or absolute. |
-| `watch` | `*.tex`, `*.bib` and the main file's type | Patterns for the source files that the Source tab lists and the page watches for changes. |
+| `watch` | `*.tex`, `*.bib` and the main file's type | Patterns for the source files that the editor opens and the page watches for changes. |
 | `ignore` | None | Patterns for files to leave out even when they match `watch`. |
 | `compiler` | `auto` | `auto` (latexmk for LaTeX, pandoc for Markdown or plain text), `latexmk`, `pdflatex`, `xelatex`, `lualatex` or `pandoc`. The PDF is always built in the paper's folder and named after the main file, so an `$out_dir` set in a `.latexmkrc` is not used. |
 | `port` | `8765` | The port of this paper's review page. Any free port works, and `do tex init` picks the first free one from 8765 up. |

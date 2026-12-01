@@ -348,7 +348,6 @@ export function createArrangement({ place, changed }) {
         const stack = column.panes.length > 1 ? `, ${index + 1} of ${column.panes.length} in its stack` : "";
         const box = h("div", {
           class: "arrange-box",
-          text: PANES[pane],
           tabindex: "0",
           "aria-label": `${PANES[pane]}, column ${columnIndex + 1} of ${drawnColumns.length}${stack}`,
           data: { pane },
@@ -356,7 +355,7 @@ export function createArrangement({ place, changed }) {
             left: `calc(${left * 100}% + 3px)`, top: `calc(${top * 100}% + 3px)`,
             width: `calc(${column.width * 100}% - 6px)`, height: `calc(${column.heights[index] * 100}% - 6px)`,
           },
-        });
+        }, h("span", { text: PANES[pane] }));
         box.addEventListener("pointerdown", (event) => pick(event, frame, drawnColumns, base, box, pane));
         box.addEventListener("keydown", (event) => {
           const target = stepTarget(drawnColumns, pane, event.key);

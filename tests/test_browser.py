@@ -235,7 +235,7 @@ def test_browser_comment_actions(tmp_path: Path) -> None:
             && editor.session.getMode().$id === "ace/mode/latex";
         '''))
         assert browser.execute_script('''
-          return [document.querySelector("#source-file").value,
+          return [document.querySelector("#source-file").textContent,
             getComputedStyle(document.querySelector("#pdf-pane")).display,
             getComputedStyle(document.querySelector("#source-pane")).display];
         ''') == ["paper.tex", "none", "flex"]
@@ -787,12 +787,8 @@ def test_the_page_says_why_it_waits_and_catches_up_when_its_server_returns(tmp_p
         wait_until(lambda: script('return document.querySelector("#pdf-viewer embedpdf-container") !== null'))
         wait_until(lambda: status().startswith("✓ ok") and "source changed" not in status())
 
-        # A new source file joins the editor's list as it appears, and the top bar says the
-        # build is behind it. The list may have it first, from the reading of the files that
-        # follows the build.
+        # A new source file makes the top bar say the build is behind it.
         (tmp_path / "extra.tex").write_text("Extra.\n", encoding="utf-8")
-        wait_until(lambda: script(
-            'return [...document.querySelectorAll("#source-file option")].some((o) => o.value === "extra.tex")'))
         wait_until(lambda: status().endswith(ahead))
 
         # A config the server cannot take is said until it can, and then the build's word is back.
@@ -1988,13 +1984,6 @@ def test_a_finger_held_on_a_word_selects_it(tmp_path: Path) -> None:
         '''
         assert browser.execute_script(pressed, script_args=["Pointer"])
         assert not browser.execute_script(pressed, script_args=["Pan"])
-        # On a touch screen the editor's file list draws its name in the bar's type and lies
-        # clear over it.
-        assert browser.execute_script('''
-          const name = getComputedStyle(document.querySelector("#source-file-name"));
-          const list = getComputedStyle(document.querySelector("#source-file"));
-          return [name.display, parseFloat(name.fontSize) < 14, list.opacity];
-        ''') == ["block", True, "0"]
         assert browser.execute_script('''
           const root = document.querySelector("embedpdf-container").shadowRoot;
           const layers = Array.from(root.querySelectorAll('[style*="touch-action: none"]'))
@@ -3066,6 +3055,113 @@ def test_the_layout_picture_is_in_settings_without_a_translation_language(tmp_pa
         shared.stop()
 
 
+# Each button's icon off its button's middle, and each tab's room above its words less the room
+# below them, in pixels, for those that show.
+OFF_MIDDLE = '''const off = {};
+for (const button of document.querySelectorAll(".topbar button, .source-toolbar button")) {
+  const icon = [...button.querySelectorAll("svg")].find((svg) => svg.getClientRects().length);
+  if (!icon || !button.getClientRects().length) continue;
+  const b = button.getBoundingClientRect(), i = icon.getBoundingClientRect();
+  off[button.id] = Math.round(i.top + i.height / 2 - (b.top + b.height / 2));
+}
+for (const tab of document.querySelectorAll(".view-tab, .tab-btn, #help-tabs [role=tab]")) {
+  const s = getComputedStyle(tab), px = (name) => parseFloat(s[name]);
+  off[tab.id || tab.dataset.view || tab.dataset.tab || tab.textContent.trim()] =
+    px("borderTopWidth") + px("paddingTop") - px("borderBottomWidth") - px("paddingBottom");
+}
+return off;'''
+# The editor's bar: the file it shows, the status's distance from the file's end, whether the
+# buttons share one row, and whether the file or the status is cut short.
+SOURCE_BAR = '''const file = document.querySelector("#source-file"), status = document.querySelector("#source-status");
+const tops = [...document.querySelectorAll(".source-toolbar > button, .source-toolbar > .more > button")]
+  .filter((b) => b.getClientRects().length).map((b) => Math.round(b.getBoundingClientRect().top));
+return {file: file.textContent, gap: Math.round(status.getBoundingClientRect().left - file.getBoundingClientRect().right),
+  row: new Set(tops).size === 1, cut: [file, status].some((node) => node.scrollWidth > node.clientWidth)};'''
+
+# Each box of the layout picture: its pane, whether its name starts inside it, and how a name
+# too long for it ends.
+NAMES_IN_BOXES = '''return [...document.querySelectorAll("#layout-arrange .arrange-box")].map((box) => {
+  const range = document.createRange();
+  range.selectNodeContents(box);
+  const label = box.querySelector("span") ?? box;
+  return [box.dataset.pane, range.getBoundingClientRect().left >= box.getBoundingClientRect().left + 1,
+    getComputedStyle(label).textOverflow];
+});'''
+
+
+@needs_browser
+def test_the_bars_keep_icons_and_words_in_the_middle_and_the_editor_names_its_file(tmp_path: Path) -> None:
+    """The top bar starts with the folder button and the main file. Every icon sits in the
+    middle of its button, and the tabs have as much room above their words as below. The
+    editor's bar names the file open, which the file panel chooses, with the status right after
+    it, and in an editor narrowed by the file panel both end in an ellipsis before a button
+    leaves the row. Settings draws the layout picture as wide as the form, every pane's name
+    whole, and Reset dimmed while there is nothing to reset."""
+    shared = paper_with_files_and_a_language(tmp_path)
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        show_split(browser)
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").textContent') == "paper.tex")
+        assert browser.execute_script('return [...document.querySelector(".topbar").children]'
+                                      '.slice(0, 2).map((node) => node.id)') == ["files-btn", "main-file"]
+        assert browser.execute_script('return document.querySelector(".topbar h1")') is None
+        browser.execute_script('document.querySelector("#help-btn").click()')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#help-dialog")?.open === true'))
+        off = browser.execute_script(OFF_MIDDLE)
+        assert {"files-btn", "settings-btn", "source-comment-btn", "pdf", "split"} <= set(off)
+        assert len([name for name in off if name.startswith("help-tab-")]) > 1
+        assert {name: value for name, value in off.items() if value} == {}
+        browser.execute_script('document.querySelector("#help-dialog").close()')
+
+        bar = browser.execute_script(SOURCE_BAR)
+        assert bar["file"] == "paper.tex" and 0 <= bar["gap"] <= 12 and bar["row"] and not bar["cut"]
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(FILES_LISTED))
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections"]\').click()')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\').click()')
+        wait_until(lambda: browser.execute_script(SOURCE_BAR)["file"] == "sections/intro.tex")
+        browser.set_window_rect(x=0, y=0, width=1280, height=1000)
+        wait_until(lambda: browser.execute_script(SOURCE_BAR)["cut"])
+        assert browser.execute_script(SOURCE_BAR)["row"]
+
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        open_settings(browser)
+        wait_until(lambda: browser.execute_script(PICTURE)["picture"] is True)
+        assert browser.execute_script('''
+          const frame = document.querySelector("#layout-arrange").getBoundingClientRect();
+          const hint = document.querySelector("#layout-hint").getBoundingClientRect();
+          return [Math.round(frame.left - hint.left), Math.round(frame.right - hint.right)];''') == [0, 0]
+        assert browser.execute_script(NAMES_IN_BOXES) == [
+            [pane, True, "ellipsis"] for pane in ("files", "preview", "translation", "source", "comments")]
+        assert browser.execute_script('''const reset = document.querySelector("#arrange-reset-btn");
+          return [reset.disabled, getComputedStyle(reset).opacity];''') == [True, "0.5"]
+        # A column narrowed below its pane's name ends the name in an ellipsis.
+        browser.execute_script('localStorage.setItem("texMcpArrangement", JSON.stringify(arguments[0]))', script_args=[[
+            {"panes": ["files"], "width": 0.14, "heights": [1]},
+            {"panes": ["preview", "translation"], "width": 0.4, "heights": [0.64, 0.36]},
+            {"panes": ["source"], "width": 0.36, "heights": [1]},
+            {"panes": ["comments"], "width": 0.1, "heights": [1]}]])
+        browser.navigate(base)
+        open_settings(browser)
+        wait_until(lambda: browser.execute_script(PICTURE)["picture"] is True)
+        assert browser.execute_script('const name = document.querySelector(\'#layout-arrange [data-pane="comments"] span\');'
+                                      ' return name.scrollWidth > name.clientWidth')
+        assert browser.execute_script(NAMES_IN_BOXES)[-1] == ["comments", True, "ellipsis"]
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 @needs_browser
 def test_the_arrow_keys_move_a_focused_box_in_the_layout_picture(tmp_path: Path) -> None:
     """The hint under the picture says what the arrow keys do. Up and down move the focused box
@@ -3173,7 +3269,7 @@ def test_settings_offers_the_four_places_on_a_narrow_screen_and_the_picture_on_a
         wait_until(lambda: browser.execute_script(
             'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
         browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\').click()')
-        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").value') == "sections/intro.tex")
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").textContent') == "sections/intro.tex")
         assert browser.execute_script('return document.querySelector(".layout").classList.contains("view-split")')
         assert {"preview", "source", "translation"} <= set(browser.execute_script(PANES))
 
@@ -3253,7 +3349,7 @@ def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> Non
 
         # Enter opens a file in the editor.
         press(browser, ARROW_RIGHT, ARROW_RIGHT, chrome.ENTER)
-        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").value')
+        wait_until(lambda: browser.execute_script('return document.querySelector("#source-file").textContent')
                    == "sections/intro.tex")
         browser.execute_script('document.querySelector(\'#files-tree [tabindex="0"]\').focus()')
         assert state()["focus"] == "sections/intro.tex"
@@ -3312,7 +3408,7 @@ def test_unsaved_edits_are_asked_about_once_before_another_file_opens_or_theirs_
     paper from it and shows it in the editor and the list."""
     shared = paper_with_files(tmp_path)
     browser = None
-    shown = lambda: browser.execute_script('return document.querySelector("#source-file").value')
+    shown = lambda: browser.execute_script('return document.querySelector("#source-file").textContent')
     click = lambda selector: browser.execute_script(f"document.querySelector('{selector}').click()")
     try:
         shared.ensure()
@@ -7589,7 +7685,7 @@ def test_the_page_shows_who_is_on_overleaf_where_their_cursor_is_and_what_they_c
         browser.execute_script('document.querySelector(".overleaf-face").click()')
         wait_until(lambda: browser.execute_script(
             'return document.querySelector(".overleaf-cursor")?.dataset.user || ""') == "Co Author")
-        assert browser.execute_script("return document.querySelector('#source-file').value") == "tex/body.tex"
+        assert browser.execute_script("return document.querySelector('#source-file').textContent") == "tex/body.tex"
         caret_top = lambda: browser.execute_script("return parseFloat(document.querySelector('.overleaf-cursor').style.top)")
         first_top = caret_top()
 
@@ -7974,7 +8070,7 @@ def test_suggested_edits_from_overleaf_have_their_own_view_and_marks_in_the_edit
                                   ' document.querySelector("#accept-picked-btn").hidden]') == [True, False])
         # The card shows its place in the source, where the editor marks it.
         script('document.querySelector(".suggested-edit .cmt-head").click()')
-        wait_until(lambda: script('return document.querySelector("#source-file")?.value') == "main.tex")
+        wait_until(lambda: script('return document.querySelector("#source-file")?.textContent') == "main.tex")
         wait_until(lambda: script('return [document.querySelectorAll(".source-suggested-insert").length,'
                                   ' document.querySelectorAll(".source-suggested-delete").length]') == [1, 1])
         assert browser.execute_script('return ace.edit("source-editor").getCursorPosition()',
@@ -8356,15 +8452,16 @@ def test_go_to_definition_follows_input_ref_and_cite(tmp_path: Path) -> None:
         browser.execute_script('document.querySelector("[data-view=source]").click()')
         editor = '(window.wrappedJSObject || window).ace.edit("source-editor")'
         wait_until(lambda: browser.execute_script(f"return {editor}.getValue().includes('\\\\input');"))
-        where = f'return [document.querySelector("#source-file").value, {editor}.getCursorPosition().row + 1];'
+        where = f'return [document.querySelector("#source-file").textContent, {editor}.getCursorPosition().row + 1];'
 
         def go(file, row, column):
-            browser.execute_script(f'''
-              const page = window.wrappedJSObject || window;
-              page.document.querySelector("#source-file").value = arguments[0];
-              page.document.querySelector("#source-file").dispatchEvent(new Event("change"));''', script_args=[file])
-            # The menu shows the file at once, and the editor gets its text when the fetch
-            # returns, which puts the cursor at the top: a cursor placed before that is lost.
+            # The file panel opens the file. The editor gets its text when the fetch returns,
+            # which puts the cursor at the top: a cursor placed before that is lost.
+            browser.execute_script('if (!document.querySelector(".layout").classList.contains("files-open"))'
+                                   ' document.querySelector("#files-btn").click();')
+            entry = f'document.querySelector(\'#files-tree .files-entry[title="{file}"]\')'
+            wait_until(lambda: browser.execute_script(f"return {entry} !== null"))
+            browser.execute_script(f"{entry}.click();")
             text = (tmp_path / file).read_bytes().decode("utf-8")
             wait_until(lambda: browser.execute_script(f"return {editor}.getValue();") == text)
             browser.execute_script(f"{editor}.focus(); {editor}.gotoLine({row}, {column});")
