@@ -5,6 +5,7 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -58,7 +59,7 @@ def test_what_runs_and_what_is_on_disk_are_read_apart(tmp_path, monkeypatch):
 
 
 def test_only_an_install_with_its_own_environment_updates_itself(tmp_path, monkeypatch):
-    """A git clone with its own virtual environment updates by git pull, the package from
+    """A git clone with its own virtual environment updates by git, the package from
     PyPI in a virtual environment by pip, and an install with neither says to ask the agent.
     A tool not on PyPI has no package to upgrade."""
     update = Update(TOOL, __version__, lambda: True)
@@ -79,25 +80,33 @@ def test_only_an_install_with_its_own_environment_updates_itself(tmp_path, monke
 
 
 async def test_an_update_runs_its_commands_apart_from_the_agents_connection(tmp_path, monkeypatch):
-    """A clone is pulled, fast-forward only, and installed again with the tool's extras for a
-    changed dependency, and the package is upgraded by pip. A command's output is read, never
-    left on this process's own stdout, which is the agent's connection, and a failed one is
-    the error."""
+    """A clone fetches the tags, moves to the newest release's tag, fast-forward only, and is
+    installed again with the tool's extras for a changed dependency: the release PyPI names for
+    a tool there, and the highest tag for one that is not. The package is upgraded by pip. A
+    command's output is read, never left on this process's own stdout, which is the agent's
+    connection, and a failed one is the error."""
     ran = []
 
     async def note(self, *command, timeout=None):
         ran.append(command)
-        return ""
+        return "v0.9.7\nv0.10.0\nv0.2.0" if command[3:5] == ("tag", "--list") else ""
+
+    async def release(self):
+        return "0.16.0"
 
     monkeypatch.setattr(Update, "_run", note)
+    monkeypatch.setattr(Update, "_latest", release)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+    git = ("/usr/bin/git", "-C", str(tmp_path))
     pip = (sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check")
-    for tool, installed in ((TOOL, str(tmp_path)), (CLONED, f"{tmp_path}[mcp]")):
+    for tool, read, tag, installed in ((TOOL, [], "v0.16.0", str(tmp_path)),
+                                       (CLONED, [(*git, "tag", "--list", "v*")], "v0.10.0", f"{tmp_path}[mcp]")):
         update = Update(tool, __version__, lambda: True)
         update.root = tmp_path
+        (tmp_path / ".git").mkdir(exist_ok=True)
         monkeypatch.setattr(update, "way", lambda: "checkout")
         assert await update.run() == update.on_disk()
-        assert ran == [("/usr/bin/git", "-C", str(tmp_path), "pull", "-q", "--ff-only"), (*pip, "-e", installed)]
+        assert ran == [(*git, "fetch", "-q", "--tags"), *read, (*git, "merge", "-q", "--ff-only", tag), (*pip, "-e", installed)]
         ran.clear()
     update = Update(TOOL, __version__, lambda: True)
     monkeypatch.setattr(update, "way", lambda: "package")
@@ -113,11 +122,11 @@ async def test_an_update_runs_its_commands_apart_from_the_agents_connection(tmp_
     assert await update._run(sys.executable, "-c", "print('quiet')") == "quiet"
 
 
-async def test_what_is_newer_is_asked_once_a_day_and_again_after_a_failure(tmp_path, monkeypatch):
+async def test_the_newest_release_is_asked_once_a_day_and_again_after_a_failure(tmp_path, monkeypatch):
     """A tool on PyPI asks it for the newest release. A tool not on PyPI fetches its clone's
-    upstream and counts the commits the clone lacks; a folder that is no clone has none to
-    count. An answer stands for a day, and a failure is asked again an hour later, keeping
-    what was known."""
+    tags and takes the highest version a release tag names, by version, not by name, and past
+    any warning git writes first; a folder that is no clone has none. An answer stands for a
+    day, and a failure is asked again an hour later, keeping what was known."""
     monkeypatch.setattr(Update, "news", NEWS)
     asked = []
 
@@ -127,7 +136,7 @@ async def test_what_is_newer_is_asked_once_a_day_and_again_after_a_failure(tmp_p
 
     monkeypatch.setattr(Update, "_latest", release)
     update = Update(TOOL, __version__, lambda: True)
-    assert await update.news() == ("99.0.0", None) and await update.news() == ("99.0.0", None)
+    assert await update.news() == "99.0.0" and await update.news() == "99.0.0"
     assert asked == ["pypi"]
 
     ran = []
@@ -136,23 +145,83 @@ async def test_what_is_newer_is_asked_once_a_day_and_again_after_a_failure(tmp_p
         ran.append(command[3:])
         if ran[-1][0] == "fetch" and len(ran) > 2:
             raise UpdateError("fatal: unable to access the upstream")
-        return "warning: a word from git first\n3" if ran[-1][0] == "rev-list" else ""
+        return "warning: a word from git first\nv0.9.7\nv0.10.0\nv1.0-beta" if ran[-1][0] == "tag" else ""
 
     monkeypatch.setattr(Update, "_run", git)
     monkeypatch.setattr(Update, "_git", lambda self: "git" if (self.root / ".git").exists() else None)
     cloned = Update(CLONED, "0.1.0", lambda: True)
     cloned.root = tmp_path
-    assert await cloned.news() == (None, None) and ran == []
+    assert await cloned.news() is None and ran == []
     cloned._ask_again = 0.0
     (tmp_path / ".git").mkdir()
-    assert await cloned.news() == (None, 3)
-    assert ran == [("fetch", "-q"), ("rev-list", "--count", "HEAD..@{upstream}")]
-    assert await cloned.news() == (None, 3) and len(ran) == 2
+    assert await cloned.news() == "0.10.0"
+    assert ran == [("fetch", "-q", "--tags"), ("tag", "--list", "v*")]
+    assert await cloned.news() == "0.10.0" and len(ran) == 2
     # A day later the fetch fails: what was known stands, and it is asked again in an hour.
     cloned._ask_again = 0.0
-    assert await cloned.news() == (None, 3) and len(ran) == 3
+    assert await cloned.news() == "0.10.0" and len(ran) == 3
     assert Update.RETRY - 60 < cloned._ask_again - time.monotonic() <= Update.RETRY
-    assert await cloned.news() == (None, 3) and len(ran) == 3
+    assert await cloned.news() == "0.10.0" and len(ran) == 3
+
+
+def git_in(folder):
+    """git in *folder*, as Ann, the one who commits and tags there."""
+    def run(*command: str) -> str:
+        return subprocess.run(["git", "-C", str(folder), "-c", "user.name=Ann", "-c", "user.email=ann@example.com",
+                               *command], check=True, capture_output=True, text=True).stdout.strip()
+    return run
+
+
+async def test_an_update_lands_on_the_newest_release_and_never_on_the_commits_after_it(tmp_path, monkeypatch):
+    """In real repositories: an upstream with no release offers none and refuses to update. A
+    clone behind the newest release, tagged after the clone last fetched, moves to that tag and
+    not to the commits pushed after it. A clone at the tag stays there, and so does one already
+    past it, as a developer's on the main branch."""
+    monkeypatch.setattr(Update, "news", NEWS)
+    monkeypatch.setattr(Update, "_run", RUN)
+    pip = []
+
+    async def run(self, *command, timeout=None):
+        if command[0] == sys.executable:
+            pip.append(command)
+            return ""
+        return await RUN(self, *command, timeout=timeout)
+
+    monkeypatch.setattr(Update, "_run", run)
+    monkeypatch.setattr(Update, "way", lambda self: "checkout")
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    there = git_in(upstream)
+    there("init", "-q", "-b", "main")
+    there("commit", "-q", "--allow-empty", "-m", "first")
+
+    def clone(name: str) -> tuple[Update, Callable]:
+        subprocess.run(["git", "clone", "-q", str(upstream), str(tmp_path / name)], check=True)
+        update = Update(CLONED, "0.1.0", lambda: True)
+        update.root = tmp_path / name
+        return update, git_in(tmp_path / name)
+
+    none, _ = clone("none")
+    assert await none.news() is None
+    with pytest.raises(UpdateError, match="No release of tex-mcp-web is out yet"):
+        await none.run()
+
+    there("tag", "v0.1.0")
+    behind, behind_git = clone("behind")
+    there("commit", "-q", "--allow-empty", "-m", "second")
+    there("tag", "v0.2.0")
+    release = there("rev-parse", "HEAD")
+    there("commit", "-q", "--allow-empty", "-m", "after the release")
+    after = there("rev-parse", "HEAD")
+    assert await behind.news() == "0.2.0"
+    await behind.run()
+    assert behind_git("rev-parse", "HEAD") == release != after
+    await behind.run()
+    assert behind_git("rev-parse", "HEAD") == release
+    past, past_git = clone("past")
+    await past.run()
+    assert past_git("rev-parse", "HEAD") == after
+    assert len(pip) == 3
 
 
 def test_on_windows_an_update_is_refused_while_the_installs_own_program_runs(tmp_path, monkeypatch):
@@ -178,12 +247,16 @@ def test_on_windows_an_update_is_refused_while_the_installs_own_program_runs(tmp
         ran.append(command)
         return ""
 
+    async def release(self):
+        return "99.0.0"
+
     monkeypatch.setattr(update, "way", lambda: "checkout")
     monkeypatch.setattr(Update, "_run", record)
+    monkeypatch.setattr(Update, "_latest", release)
     monkeypatch.setattr(update, "WINDOWS", True)
     with pytest.raises(UpdateError, match="tex-mcp.exe and tex-web.exe are running"):
         asyncio.run(update.run())
     assert ran == []
     del running[:2]
     asyncio.run(update.run())
-    assert len(ran) == 2
+    assert [command[3] if "git" in command[0] else "pip" for command in ran] == ["fetch", "merge", "pip"]

@@ -90,12 +90,12 @@ async def test_the_page_is_told_of_a_newer_release_and_updates_the_install(clien
 
     async def newest():
         asked.append(True)
-        return "99.0.0", None
+        return "99.0.0"
 
     monkeypatch.setattr(update, "news", newest)
     monkeypatch.setattr(update, "way", lambda: "checkout")
     told = await (await test_client.get("/update")).json()
-    assert told == {"version": __version__, "on_disk": __version__, "latest": "99.0.0", "ahead": None, "self_update": True}
+    assert told == {"version": __version__, "on_disk": __version__, "latest": "99.0.0", "self_update": True}
     server.config.update_check = False
     monkeypatch.setattr(update, "way", lambda: None)
     told = await (await test_client.get("/update")).json()
