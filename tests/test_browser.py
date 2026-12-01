@@ -3135,12 +3135,16 @@ def test_the_bars_keep_icons_and_words_in_the_middle_and_the_editor_names_its_fi
             name, head, search, comments, size, count, tab = browser.execute_script(sizes)
             assert name == head == search == comments and size == count == tab and tab > 11
         browser.execute_script('document.documentElement.style.removeProperty("--text-scale")')
-        # The file panel's search and the translation's lists are drawn as the comment panel's fields.
-        assert len(set(browser.execute_script('''return ["#files-search", "#translation-file", "#translation-model",
-          "#comment-search", "#comment-filter"].map((selector) => {
+        # The file panel's search is drawn as the comment panel's search, and the translation's
+        # lists as its list. Safari draws a list in the system's own look and says so in its
+        # style, so a list is held to a list.
+        looks = browser.execute_script('''const look = (selector) => {
             const s = getComputedStyle(document.querySelector(selector));
             return [s.borderTopWidth, s.borderTopStyle, s.borderTopColor, s.borderTopLeftRadius].join(" ");
-          });'''))) == 1
+          };
+          return [["#files-search", "#comment-search"], ["#translation-file", "#translation-model", "#comment-filter"]]
+            .map((kind) => kind.map(look));''')
+        assert [len(set(kind)) for kind in looks] == [1, 1], looks
         browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections"]\').click()')
         wait_until(lambda: browser.execute_script(
             'return document.querySelector(\'#files-tree .files-entry[title="sections/intro.tex"]\') !== null'))
