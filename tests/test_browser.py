@@ -2827,6 +2827,51 @@ def test_on_a_narrow_or_upright_screen_the_files_lie_over_the_workspace_and_go_o
         shared.stop()
 
 
+@needs_browser
+def test_a_picture_chosen_in_the_files_shows_over_the_page_with_a_close_that_can_be_read(tmp_path: Path) -> None:
+    """A picture chosen in the file panel shows over the page, its path under it beside Close.
+    Close is drawn as the page's buttons are, its words readable on its ground, and takes the
+    picture away."""
+    shared = paper_with_files(tmp_path)
+    (tmp_path / "sections" / "plot.png").write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73000000164944415478"
+        "9c63f8cfc0f01f0c81346030303000002f1e03fd65bee4ed0000000049454e44ae426082"))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{shared.port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(base)
+        browser.execute_script('localStorage.setItem("texMcpFilesOpen", JSON.stringify(["sections"]))')
+        browser.refresh()
+        browser.execute_script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector(\'#files-tree .files-entry[title="sections/plot.png"]\') !== null'))
+        browser.execute_script('document.querySelector(\'#files-tree .files-entry[title="sections/plot.png"]\').click()')
+        wait_until(lambda: browser.execute_script(
+            'const image = document.querySelector(".files-preview img");'
+            'return image !== null && image.complete && image.naturalWidth === 2'))
+        # The contrast of its words on its ground, as WCAG reckons it.
+        contrast = browser.execute_script('''const s = getComputedStyle(document.querySelector(".files-preview-close"));
+          const light = (colour) => {
+            const [r, g, b] = colour.match(/[\\d.]+/g).slice(0, 3).map((v) => {
+              const c = Number(v) / 255;
+              return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const [a, b] = [light(s.color), light(s.backgroundColor)].sort((x, y) => y - x);
+          return (a + 0.05) / (b + 0.05);''')
+        assert contrast >= 4.5
+        browser.execute_script('document.querySelector(".files-preview-close").click()')
+        assert browser.execute_script('return document.querySelector(".files-preview")') is None
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 def paper_with_files_and_a_language(tmp_path: Path) -> SharedProjectServer:
     """The paper of paper_with_files with a translation language set, and nothing to translate
     with."""

@@ -65,3 +65,8 @@
 .files-preview { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; gap: 0.5rem; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.7); color: #fff; cursor: zoom-out; }
 .files-preview img { max-width: 90vw; max-height: 85vh; background: #fff; }
 .files-preview iframe { width: 90vw; height: 85vh; border: 0; background: #fff; }
+/* The preview's own Close, drawn as the page's buttons are: it took the overlay's white words on
+   the button's light ground and could not be read. */
+.files-preview-close { padding: 0.2rem 0.65rem; border: 1px solid var(--border); border-radius: 3px; background: var(--bg);
+  color: var(--fg); font: inherit; font-size: var(--text-body); cursor: pointer; }
+.files-preview-close:hover { background: var(--accent-soft); }
