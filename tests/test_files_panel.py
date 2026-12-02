@@ -328,3 +328,42 @@ def test_the_settings_keep_their_line_endings_when_a_value_is_set(tmp_path):
         _set_config_keys(path, {"main": "thesis.tex", "overleaf": "https://www.overleaf.com/project/0", "port": None})
         assert path.read_bytes().decode("utf-8") == (
             f"# my paper{ending}main: thesis.tex{ending}overleaf: https://www.overleaf.com/project/0{ending}")
+
+
+async def test_the_page_answers_while_the_list_is_walked(tmp_path: Path):
+    """A folder of a few hundred thousand files takes seconds to list, and the page's other
+    requests are answered meanwhile."""
+    import asyncio
+    import threading
+
+    from aiohttp import web
+
+    (tmp_path / "a.tex").write_text("x", encoding="utf-8")
+    walking, release = threading.Event(), threading.Event()
+
+    def listed(path: str) -> bool:
+        walking.set()
+        release.wait(3)
+        return True
+
+    app = web.Application()
+    files_panel.FilesPanel(tmp_path, AsyncMock(), noun="paper", trash=Path(".tex-mcp-web") / "trash",
+                           listed=listed, source=lambda path: False, named=dict, rename_off=lambda: None,
+                           named_moving=AsyncMock()).add_routes(app)
+    async def ping(request: web.Request) -> web.Response:
+        return web.Response(text="pong")
+
+    app.router.add_get("/ping", ping)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        listing = asyncio.ensure_future(client.get("/files"))
+        while not walking.is_set():
+            await asyncio.sleep(0.01)
+        answer = await asyncio.wait_for(client.get("/ping"), 1)
+        assert await answer.text() == "pong" and not listing.done()
+        release.set()
+        assert [entry["path"] for entry in (await (await listing).json())["entries"]] == ["a.tex"]
+    finally:
+        release.set()
+        await client.close()
