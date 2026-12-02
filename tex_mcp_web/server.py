@@ -88,12 +88,13 @@ from . import __version__
 from . import overleaf_ot
 from .shared import shared_file
 from .shared.calls import Calls
+from .shared.files_panel import FilesPanel
+from .shared.own_pages import only_its_own_pages
 from .shared.update import Update
 from .tool import TOOL
 from .overleaf_live import FILES, TRACKED, LivePresence
 from .overleaf_sync import HandSync, NotConnected, ProjectSync, Uploads
 from .completion import bib_entries, defined_commands, defined_environments, labels
-from .files_panel import FilesPanel
 from .translate import (Translator, TranslationStore, command_label, load_glossary, split_paragraphs,
                         store_name)
 from .watcher import Watcher, is_watched_source, matches_patterns
@@ -516,24 +517,9 @@ def _set_section_key(path: Path, section: str, key: str, value: Any) -> None:
     shared_file.replace(temp, path)
 
 
-_LOCAL_NAMES = ("localhost", "127.0.0.1", "::1")
-
-
-@web.middleware
-async def _only_its_own_pages(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-    """The page answers this machine alone, and only its own pages. A request addressed by
-    another name, as from a site that points its name at this machine, and one sent by
-    another site's page, which the browser marks with that page's origin, are turned away:
-    either could act as the reviewer on the paper and on Overleaf. A tool on this machine
-    sends no origin and is answered."""
-    from urllib.parse import urlsplit
-
-    if urlsplit(f"//{request.host}").hostname not in _LOCAL_NAMES:
-        raise web.HTTPForbidden(text="tex-mcp-web answers only at localhost")
-    origin = request.headers.get("Origin")
-    if origin is not None and urlsplit(origin).netloc != request.host:
-        raise web.HTTPForbidden(text="tex-mcp-web answers only its own pages")
-    return await handler(request)
+# Why the file panel turns rename and move off while the files sync with Overleaf.
+FILES_RENAME_OFF = ("Rename and move are off while this folder syncs with Overleaf by hand or live, since Overleaf "
+                    "would take a renamed file for a deleted one and a new one.")
 
 
 class TexMcpWebServer:
@@ -657,7 +643,7 @@ class TexMcpWebServer:
 
     def _build_app(self) -> web.Application:
         app = web.Application(client_max_size=8 * 1024 * 1024,
-                              middlewares=[_only_its_own_pages, self._only_with_its_token])
+                              middlewares=[only_its_own_pages("tex-mcp-web"), self._only_with_its_token])
         app.router.add_get("/", self._handle_root)
         app.router.add_get("/static/{name:.*}", self._handle_static)
         app.router.add_get("/ws", self._handle_ws)
@@ -711,9 +697,12 @@ class TexMcpWebServer:
         app.on_cleanup.append(lambda _app: self._stop_overleaf_live())
         self.review.add_routes(app)
         self.update.add_routes(app)
-        FilesPanel(self.watch_dir, lambda message: self.broadcast(message), config=lambda: self.config,
-                   adding=self._overleaf_adding, synced=self._files_synced,
-                   main_moved=self._main_moved).add_routes(app)
+        FilesPanel(self.watch_dir, lambda message: self.broadcast(message), noun="paper",
+                   trash=Path(".tex-mcp-web") / "trash", listed=self._paper_file,
+                   source=lambda path: is_watched_source(path, self.watch_dir, self.config.watch, self.config.ignore),
+                   named=lambda: {self.config.main: "the main file the paper is built from"},
+                   rename_off=lambda: FILES_RENAME_OFF if self._files_synced() else None,
+                   named_moving=self._main_moving).add_routes(app)
         return app
 
     # ----- compile + watch -----
@@ -1565,11 +1554,31 @@ class TexMcpWebServer:
         a renamed file for a deleted one and a new one."""
         return self.overleaf_sync is not None or self.overleaf_hand is not None
 
-    async def _main_moved(self, main: str) -> None:
-        """The file panel renamed or moved the main file to *main*: the paper's settings name it
-        there and are taken up, as when they are saved."""
-        _set_config_keys(self.config.config_path, {"main": main})
-        await self.on_file_change(str(self.config.config_path))
+    def _paper_file(self, path: str) -> bool:
+        """Whether the file panel lists *path*: a file the watch or overleaf_add patterns name
+        and none of the paper's compiled output, told whatever the case of its letters, since a
+        disk that ignores case takes Paper.pdf for paper.pdf."""
+        patterns, built = self._overleaf_adding()
+        if path.casefold() in {name.casefold() for name in built}:
+            return False
+        return matches_patterns(path, self.watch_dir, [*self.config.watch, *patterns])
+
+    def _main_moving(self, moves: dict[str, str]) -> Callable[[], Awaitable[None]]:
+        """The file panel is about to rename or move the main file as *moves* says: once it has,
+        the paper's settings name it there and are taken up, as when they are saved. Without a
+        settings file there is nowhere to name it, and the move is refused."""
+        main = moves[self.config.main]
+        if self.config.config_path is None:
+            raise web.HTTPConflict(text=f"{self.config.main} is the paper's main file, and the paper has no "
+                                        "settings file to name it in once it moves")
+
+        async def name_it() -> None:
+            try:
+                _set_config_keys(self.config.config_path, {"main": main})
+                await self.on_file_change(str(self.config.config_path))
+            except (OSError, ValueError, yaml.YAMLError) as error:
+                raise web.HTTPInternalServerError(text=f"could not name {main} as the main file: {error}") from None
+        return name_it
 
     def _overleaf_adding(self) -> tuple[list[str], set[str]]:
         """The patterns of files only here that Send adds to Overleaf, and the paper's own

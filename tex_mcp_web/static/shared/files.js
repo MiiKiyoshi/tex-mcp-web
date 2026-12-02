@@ -1,54 +1,62 @@
-// The file panel on the left: the paper's files as a tree, opened by the folder button in the
-// top bar, which the browser keeps open or closed for next time. On a wide screen the panel is a
-// column of its own. On a narrow or upright one style.css lays it over the workspace, and it
-// closes once a file is chosen. The server lists the paper's own files and folders and nothing
-// else in its folder (files_panel.py). A file the Source tab opens goes to the editor, an image or
-// a PDF to a preview over the page, and any other file to a tab of its own. Each row's ⋯ (or a
-// right click) renames, downloads or deletes it into the trash, and the head's ⋯ makes a file or
-// a folder or uploads files. Files and folders dropped from the computer upload into the folder
-// they land on, and a row dragged onto a folder moves there. While the files sync with Overleaf by
-// hand or live, the server turns rename and move off, and the panel offers neither.
+// The file panel on the left: the files of the tool's folder as a tree, opened by the folder
+// button in the top bar, which the browser keeps open or closed for next time. On a wide screen
+// the panel is a column of its own. On a narrow or upright one the page's style lays it over the
+// workspace, and it closes once a file is chosen. The server lists the folder's own files and
+// folders and nothing else in it (shared/files_panel.py). A file the page's editor opens goes to
+// the editor, an image or a PDF to a preview over the page, and any other file to a tab of its
+// own. Each row's ⋯ (or a right click) renames, downloads or deletes it into the trash, and the
+// head's ⋯ makes a file or a folder or uploads files. Files and folders dropped from the
+// computer upload into the folder they land on, and a row dragged onto a folder moves there.
+// While the server turns rename and move off, as tex-mcp-web's does while the files sync with
+// Overleaf, the panel offers neither.
 //
 // The tree takes the keys of a WAI-ARIA tree: up and down move from row to row, right opens a
 // folder and then goes into it, left closes it or goes to the folder a row is in, Enter opens, F2
 // renames, Delete deletes, and the context menu key or Shift+F10 opens the row's menu, whose items
 // up and down move through and Escape closes.
 //
-// createFiles takes openSource(file), which opens a source file in the editor and says whether
-// it did; refreshSources(), after the files change; unsaved(), the file the editor holds unsaved
-// edits to, or null; letGo(path), which tells the editor that the reader agreed to lose the
-// edits to *path*, and null that the panel is done with them; and resized(), after the panel
-// opens or closes or its width changes. It gives attach() and refresh().
+// createFiles takes prefix, which begins the names the browser keeps the panel's state under, as
+// "texMcp"; noun, what the folder is to the reader, as "paper"; example, a file name to suggest
+// for a new file; openSource(file), which opens a file the editor opens and says whether it did;
+// refreshSources(), after the files change; unsaved(), the file the editor holds unsaved edits
+// to, or null; letGo(path), which tells the editor that the reader agreed to lose the edits to
+// *path*, and null that the panel is done with them; and resized(), after the panel opens or
+// closes or its width changes. It gives attach() and refresh().
 //
 // On a wide screen the panel's right edge is dragged to widen or narrow it, as the comment
 // panel's left edge is, from NARROWEST to half the window. The arrows on the focused edge step
-// it, Home to the widest and End to the narrowest, and a double click gives back the width
-// style.css sets. The browser keeps the width.
+// it, Home to the widest and End to the narrowest, and a double click gives back the width the
+// page's style sets. The browser keeps the width.
+//
+// Shared by the review tools. It is written in tex-mcp-web, and scripts/share_page.py copies it
+// to the others. A copy is never edited by hand.
 
-import { $, h } from "../shared/dom.js";
-import { responseError } from "../shared/comment-api.js";
-import { follow, stepped } from "../shared/panel-grips.js";
+import { $, h } from "./dom.js";
+import { responseError } from "./comment-api.js";
+import { follow, stepped } from "./panel-grips.js";
 
 const IMAGE_TYPES = /\.(png|jpe?g|gif|svg|webp)$/i;
-const DRAG_TYPE = "application/x-tex-mcp-path";
+const DRAG_TYPE = "application/x-review-files-path";
 const ITEM = '[role="treeitem"]';
-// The panel's width as style.css reads it, and where the browser keeps it.
-const WIDTH = "--tex-mcp-files-width";
-const WIDTH_KEPT = "texMcpFilesWidth";
+// The panel's width as the page's style reads it.
+const WIDTH = "--files-width";
 const NARROWEST = 160;
 
-export function createFiles({ openSource, refreshSources, unsaved, letGo, resized }) {
+export function createFiles({ prefix, noun, example, openSource, refreshSources, unsaved, letGo, resized }) {
+  // Where the browser keeps the folders open, whether the panel is open, and its width.
+  const KEPT = { open: `${prefix}FilesOpen`, panel: `${prefix}FilesPanel`, width: `${prefix}FilesWidth` };
   // The files listed, by path too; the folders open; the menu shown; the row the keys are on;
-  // why rename and move are off, or null while they are on; and the days the trash keeps a file.
+  // why rename and move are off, or null while they are on; and the trash, with the days it
+  // keeps a file.
   const state = { entries: [], byPath: new Map(), open: openFolders(), menu: null, active: null, renameOff: null,
-    trashDays: null };
+    trash: null, trashDays: null };
 
   function openFolders() {
-    try { return new Set(JSON.parse(localStorage.getItem("texMcpFilesOpen") || "[]")); } catch { return new Set(); }
+    try { return new Set(JSON.parse(localStorage.getItem(KEPT.open) || "[]")); } catch { return new Set(); }
   }
 
   function keepOpenFolders() {
-    try { localStorage.setItem("texMcpFilesOpen", JSON.stringify([...state.open])); } catch { /* per-viewer only */ }
+    try { localStorage.setItem(KEPT.open, JSON.stringify([...state.open])); } catch { /* per-viewer only */ }
   }
 
   function parentOf(path) {
@@ -137,7 +145,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   function kindOf(entry) {
     if (entry.dir) return "folder";
     const suffix = entry.path.toLowerCase().split(".").pop();
-    if (/^(tex|bib|sty|cls|bst|py|sh|tcl|js|json|ya?ml)$/.test(suffix)) return "code";
+    if (/^(tex|bib|sty|cls|bst|py|sh|tcl|js|mjs|json|ya?ml|html?|css)$/.test(suffix)) return "code";
     if (/^(csv|tsv|xlsx?)$/.test(suffix)) return "table";
     if (IMAGE_TYPES.test(entry.path)) return "image";
     if (/^(md|markdown)$/.test(suffix)) return "markdown";
@@ -158,6 +166,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
     state.entries = data.entries;
     state.byPath = new Map(data.entries.map((entry) => [entry.path, entry]));
     state.renameOff = data.rename_off;
+    state.trash = data.trash;
     state.trashDays = data.trash_days;
     $("#files-root").textContent = data.root || "Files";
     render();
@@ -387,7 +396,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   }
 
   async function create(folder, dir) {
-    const name = prompt(dir ? "New folder name" : "New file name (e.g. section.tex)");
+    const name = prompt(dir ? "New folder name" : `New file name (e.g. ${example})`);
     if (!name?.trim()) return;
     const path = folder ? `${folder}/${name.trim()}` : name.trim();
     await post("/files/new", { path, dir });
@@ -399,7 +408,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   async function remove(entry) {
     const what = entry.dir ? `the folder ${entry.path} and everything in it` : entry.path;
     const edits = editsIn(entry.path);
-    if (!confirm(`Delete ${what}? It goes to .tex-mcp-web/trash in the paper, which is emptied after ${state.trashDays} days.`
+    if (!confirm(`Delete ${what}? It goes to ${state.trash} in the ${noun}, which is emptied after ${state.trashDays} days.`
       + (edits ? ` ${lost(edits, "deleted")}` : ""))) return;
     await change(edits, () => post("/files/delete", { path: entry.path }), () => {
       if (state.active === entry.path) state.active = parentOf(entry.path);
@@ -426,7 +435,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   }
 
   // *files* uploaded into *folder*, and a name already there replaced once the reader agrees.
-  // The server leaves out what is none of the paper's files, and the line under the search box
+  // The server leaves out what is none of the folder's own files, and the line under the search box
   // says how many. The list is read again whatever the upload ends in, since what came before
   // an error is saved.
   async function send(folder, files) {
@@ -451,7 +460,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
         if (!response.ok) throw new Error(await responseError(response));
         const { skipped } = await response.json();
         if (skipped.length) {
-          say(`Left out ${skipped.length} ${skipped.length === 1 ? "file that is" : "files that are"} none of the paper's.`,
+          say(`Left out ${skipped.length} ${skipped.length === 1 ? "file that is" : "files that are"} none of the ${noun}'s.`,
             skipped.join("\n"));
         }
         if (folder) state.open.add(folder);
@@ -534,7 +543,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
 
   // ----- the panel -----
 
-  // Whether the panel lies over the workspace, as style.css places it on a narrow or upright screen.
+  // Whether the panel lies over the workspace, as the page's style places it on a narrow or upright screen.
   function overWorkspace() {
     return getComputedStyle($("#files-panel")).position === "absolute";
   }
@@ -543,7 +552,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
     $(".layout").classList.toggle("files-open", open);
     $("#files-btn").classList.toggle("active", open);
     $("#files-btn").setAttribute("aria-pressed", String(open));
-    try { localStorage.setItem("texMcpFilesPanel", open ? "1" : "0"); } catch { /* per-viewer only */ }
+    try { localStorage.setItem(KEPT.panel, open ? "1" : "0"); } catch { /* per-viewer only */ }
     resized();
     if (open) refresh().catch((error) => console.error(error));
   }
@@ -557,12 +566,12 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
   }
 
   function keepWidth(pixels) {
-    try { localStorage.setItem(WIDTH_KEPT, String(pixels)); } catch { /* per-viewer only */ }
+    try { localStorage.setItem(KEPT.width, String(pixels)); } catch { /* per-viewer only */ }
   }
 
   function attachWidthGrip() {
     let kept = 0;
-    try { kept = Number(localStorage.getItem(WIDTH_KEPT)); } catch { /* the width style.css sets */ }
+    try { kept = Number(localStorage.getItem(KEPT.width)); } catch { /* the width the page's style sets */ }
     if (kept > 0) setWidth(kept);
     const grip = $("#files-width-grip");
     grip.addEventListener("pointerdown", (down) => {
@@ -588,7 +597,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
       resized();
     });
     grip.addEventListener("dblclick", () => {
-      try { localStorage.removeItem(WIDTH_KEPT); } catch { /* per-viewer only */ }
+      try { localStorage.removeItem(KEPT.width); } catch { /* per-viewer only */ }
       $(".layout").style.removeProperty(WIDTH);
       resized();
     });
@@ -623,7 +632,7 @@ export function createFiles({ openSource, refreshSources, unsaved, letGo, resize
     });
     attachDrops();
     let open = false;
-    try { open = localStorage.getItem("texMcpFilesPanel") === "1"; } catch { /* closed */ }
+    try { open = localStorage.getItem(KEPT.panel) === "1"; } catch { /* closed */ }
     if (open) setOpen(true);
   }
 

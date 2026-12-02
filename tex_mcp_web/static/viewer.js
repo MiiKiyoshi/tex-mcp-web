@@ -25,7 +25,7 @@ import { createProblems } from "./page/problems.js";
 import { createBuild } from "./page/build.js";
 import { createSections } from "./page/sections.js";
 import { createTranslation } from "./page/translation.js";
-import { createFiles } from "./page/files.js";
+import { createFiles } from "./shared/files.js";
 import { anchorLabel, commentQuote } from "./page/comment-places.js";
 import { createPlaces } from "./page/places.js";
 import { createOverleafProject } from "./page/overleaf-project.js";
@@ -152,6 +152,9 @@ const sections = createSections({
 
 // The paper's files on the left; a source file opens in the editor beside the Preview.
 const files = createFiles({
+  prefix: "texMcp",
+  noun: "paper",
+  example: "section.tex",
   openSource: (file) => places.showInSource(file, 1),
   refreshSources: async () => {
     if (source.started()) await source.refreshFiles().catch((error) => console.error(error));

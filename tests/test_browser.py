@@ -3398,7 +3398,7 @@ def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> Non
     items and Escape gives the keys back to the row. One row at a time is reached by Tab and
     marked selected, and the ⋯ at the top opens its menu from the keys too. Delete's question
     says how many days the trash keeps a file, as the server's list gives it."""
-    from tex_mcp_web import files_panel
+    from tex_mcp_web.shared import files_panel
 
     monkeypatch.setattr(files_panel, "TRASH_DAYS", 3)
     shared = paper_with_files(tmp_path)

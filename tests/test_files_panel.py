@@ -10,7 +10,7 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from tex_mcp_web import files_panel
+from tex_mcp_web.shared import files_panel
 from tex_mcp_web.config import load_config
 from tex_mcp_web.server import TexMcpWebServer, _set_config_keys
 from tests.links import symlink
@@ -74,7 +74,7 @@ async def test_the_list_holds_the_papers_files_and_folders_and_marks_those_the_e
     front, and marks the files the Source tab opens. The paper's settings, what latexmk or make
     would run, git's folder, secrets and what the build leaves are not in it. It says how many
     days the trash keeps what is deleted, for the page's question before a delete."""
-    from tex_mcp_web.files_panel import TRASH_DAYS
+    from tex_mcp_web.shared.files_panel import TRASH_DAYS
 
     data = await (await files.client.get("/files")).json()
     assert data["root"] == "paper" and data["rename_off"] is None and data["trash_days"] == TRASH_DAYS
