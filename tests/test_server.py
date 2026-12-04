@@ -3008,7 +3008,8 @@ async def test_listen(bound_project, project, monkeypatch, sink):
             assert json.loads(state_path.read_text(encoding="utf-8"))["consumed"] == 0
             Path(f"{stub}.ready").touch()
         if sink == "antigravity":
-            deadline = time.monotonic() + 5
+            # The waiter sends a refused line again 5 seconds later, so wait well past that.
+            deadline = time.monotonic() + 20
             while not Path(f"{stub}.sent").exists() and time.monotonic() < deadline:
                 await asyncio.sleep(0.02)
             line = Path(f"{stub}.sent").read_text(encoding="utf-8")
