@@ -11,6 +11,7 @@ import json
 import shutil
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -2924,6 +2925,40 @@ async def test_a_waiter_its_own_session_replaced_hears_that_this_session_listens
     await test_client.post("/wait-review/listen?listener=three&session=222")
     taken = await test_client.get(f"/wait-review?listener=two&pid={pid}")
     assert (await taken.text()).startswith("[moved] another session took over listening")
+
+
+@pytest.mark.asyncio
+async def test_of_two_waiters_by_one_listener_the_one_started_last_takes_the_presses(client) -> None:
+    """Antigravity keeps one MCP process, and so one listener, for every conversation its agent
+    opens. A conversation asked to listen after another runs a second waiter by the same
+    listener while the first runs on: a press goes to the one started last alone, and the
+    earlier one hears that this session listens with a newer waiter."""
+    test_client, server = client
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    older = subprocess.Popen(sleeper)
+    await asyncio.sleep(0.2)
+    newer = subprocess.Popen(sleeper)
+    try:
+        await test_client.post("/wait-review/listen?listener=one")
+        parked = asyncio.ensure_future(test_client.get(f"/wait-review?listener=one&pid={older.pid}"))
+        for _ in range(50):
+            if server.review.waiters == 1:
+                break
+            await asyncio.sleep(0.02)
+        await test_client.post("/wait-review/listen?listener=one")
+        waiting = asyncio.ensure_future(test_client.get(f"/wait-review?listener=one&pid={newer.pid}"))
+        moved = await parked
+        assert moved.headers["X-Moved"] == "1" and "X-Press" not in moved.headers
+        assert await moved.text() == "[moved] this session listens for Call agent with a newer waiter, so this one ends"
+        await test_client.post("/review-request")
+        offered = await waiting
+        assert offered.headers["X-Press"] == "1"
+        again = await test_client.get(f"/wait-review?listener=one&pid={older.pid}")
+        assert again.headers["X-Moved"] == "1"
+    finally:
+        for process in (older, newer):
+            process.kill()
+            process.wait()
 
 
 @pytest.mark.asyncio
