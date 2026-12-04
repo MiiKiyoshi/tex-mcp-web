@@ -58,6 +58,32 @@ def test_on_windows_a_line_goes_to_codex_whole_through_the_program_npm_carries(m
     assert ran == [[str(program), "queue", "--thread", "thread-1", "--message", '[sample]\nTwo lines & | % ^ "quoted"']]
 
 
+def test_a_line_goes_into_the_antigravity_conversation_through_the_program_antigravity_names(monkeypatch) -> None:
+    """Antigravity names, in the environment of the commands its agent runs, the program whose
+    agentapi sends into a conversation: the line goes to it whole, after the event's label, and
+    is sent again until it is taken."""
+    import subprocess
+
+    answers = iter([1, 0])
+    ran = []
+    monkeypatch.setenv("ANTIGRAVITY_AGENTAPI_EXE", "/opt/agy")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: ran.append(argv) or subprocess.CompletedProcess(argv, next(answers)))
+    monkeypatch.setattr(waiter.time, "sleep", lambda seconds: None)
+    tool = Tool(name="sample-mcp-web", package="sample", server="review server", event="[sample]", **WORDS)
+    waiter._deliver(tool, "-Two lines\nquoted", None, "conversation-1")
+    sent = ["/opt/agy", "agentapi", "send-message", "--", "conversation-1", "[sample]\n-Two lines\nquoted"]
+    assert ran == [sent, sent]
+
+
+def test_a_waiter_for_an_antigravity_conversation_needs_the_program_antigravity_names(monkeypatch) -> None:
+    monkeypatch.delenv("ANTIGRAVITY_AGENTAPI_EXE", raising=False)
+    tool = Tool(name="sample-mcp-web", package="sample", server="review server", event="[sample]", **WORDS)
+    with pytest.raises(SystemExit, match="ANTIGRAVITY_AGENTAPI_EXE is not set"):
+        waiter.main(tool, ["8765", "one", "--antigravity", "conversation-1"])
+    with pytest.raises(SystemExit, match="usage"):
+        waiter.main(tool, ["8765", "one", "--antigravity", "conversation-1", "--codex", "thread-1"])
+
+
 def test_a_codex_exe_on_path_is_run_as_it_is_and_elsewhere_codex_by_name(monkeypatch, tmp_path) -> None:
     import sys
 

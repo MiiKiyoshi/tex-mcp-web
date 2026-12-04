@@ -2927,10 +2927,11 @@ async def test_a_waiter_its_own_session_replaced_hears_that_this_session_listens
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("codex", [False, True])
-async def test_listen(bound_project, project, monkeypatch, codex):
+@pytest.mark.parametrize("sink", [None, "codex", "antigravity"])
+async def test_listen(bound_project, project, monkeypatch, sink):
     """The tool writes the waiter next to the comment store; run against the live review
-    server, it prints one line for a press already waiting and acks it."""
+    server, it prints one line for a press already waiting and acks it, or hands the line to
+    the Codex thread or the Antigravity conversation it was given, and acks it once taken."""
     pytest.importorskip("mcp")
     import subprocess
     import time
@@ -2955,13 +2956,15 @@ async def test_listen(bound_project, project, monkeypatch, codex):
     assert "write_stdin" not in result["how"]
     # An expiry is not restarted: an agent cannot tell whether the user is still there.
     assert "When it expires, leave it stopped" in result["how"]
-    for name in ("codex-mcp-client", "other-client"):
+    for name in ("codex-mcp-client", "antigravity-client", "other-client"):
         context.session.client_params.clientInfo.name = name
         selected = json.loads((await mcp.call_tool("listen", {}))[0].text)
         assert "Monitor" not in selected["how"]
         assert "the user asks" in selected["how"]
         assert ("codex queue" in selected["how"]) == (name == "codex-mcp-client")
         assert ('sandbox_permissions="require_escalated"' in selected["how"]) == (name == "codex-mcp-client")
+        assert ("agentapi send-message" in selected["how"]) == (name == "antigravity-client")
+        assert ("BypassSandbox=true" in selected["how"]) == (name == "antigravity-client")
     tool = next(t for t in await mcp.list_tools() if t.name == "listen")
     assert "ctx" not in tool.inputSchema["properties"]
 
@@ -2971,9 +2974,9 @@ async def test_listen(bound_project, project, monkeypatch, codex):
             assert (await response.json()) == {"calls": 1, "delivered": False}
 
     args = []
-    if codex and os.name == "nt":
-        pytest.skip("the stand-in for codex is a shell script, which Windows does not run as a program")
-    if codex:
+    if sink and os.name == "nt":
+        pytest.skip(f"the stand-in for {sink} is a shell script, which Windows does not run as a program")
+    if sink == "codex":
         stub = project / "codex"
         stub.write_text("#!/bin/sh\n"
                         '[ "$1" = queue ] && [ "$2" = --thread ] && [ "$3" = test-thread ] && [ "$4" = --message ] || exit 2\n'
@@ -2982,18 +2985,35 @@ async def test_listen(bound_project, project, monkeypatch, codex):
         stub.chmod(0o755)
         monkeypatch.setenv("PATH", f"{project}:{os.environ['PATH']}")
         args = ["--codex", "test-thread"]
+    if sink == "antigravity":
+        # Antigravity names the program that sends into a conversation in the environment of
+        # the commands its agent runs.
+        stub = project / "agy"
+        stub.write_text("#!/bin/sh\n"
+                        '[ "$1" = agentapi ] && [ "$2" = send-message ] && [ "$3" = -- ] && [ "$4" = test-conversation ] || exit 2\n'
+                        '[ -f "$0.ready" ] || { touch "$0.failed"; exit 1; }\n'
+                        'printf "%s\\n" "$5" | tail -n +2 > "$0.part" && mv "$0.part" "$0.sent"\n', encoding="utf-8", newline="")
+        stub.chmod(0o755)
+        monkeypatch.setenv("ANTIGRAVITY_AGENTAPI_EXE", str(stub))
+        args = ["--antigravity", "test-conversation"]
     # Each listen() call names a new listener, and the last one is the one presses go to.
     waiter = subprocess.Popen([*shlex.split(selected["command"]), *args], stdout=subprocess.PIPE, text=True)
     try:
-        if codex:
+        if sink:
             deadline = time.monotonic() + 5
-            while not (project / "codex.failed").exists() and time.monotonic() < deadline:
+            while not Path(f"{stub}.failed").exists() and time.monotonic() < deadline:
                 await asyncio.sleep(0.02)
-            assert (project / "codex.failed").exists()
+            assert Path(f"{stub}.failed").exists()
             state_path = project / ".tex-mcp-web" / "review-state.json"
             assert json.loads(state_path.read_text(encoding="utf-8"))["consumed"] == 0
-            (project / "codex.ready").touch()
-        line = waiter.stdout.readline()
+            Path(f"{stub}.ready").touch()
+        if sink == "antigravity":
+            deadline = time.monotonic() + 5
+            while not Path(f"{stub}.sent").exists() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            line = Path(f"{stub}.sent").read_text(encoding="utf-8")
+        else:
+            line = waiter.stdout.readline()
         assert line.startswith("[review] reviewer called (press #1)")
         state_path = project / ".tex-mcp-web" / "review-state.json"
         for _ in range(100):

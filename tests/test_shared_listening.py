@@ -17,6 +17,7 @@ def sample(**values) -> Tool:
 @pytest.mark.parametrize("client, lane, words", [
     ("claude-code", None, 'description="sample-mcp reading"'),
     ("codex-mcp-client", None, "Allow the sample-mcp waiter"),
+    ("antigravity-client", None, 'Run <command> --antigravity "$ANTIGRAVITY_CONVERSATION_ID"'),
     ("other", None, "listening resumes when the user asks again"),
     ("claude-code", "second", "waiting on the reading page and ends as soon as the reader presses"),
 ])
