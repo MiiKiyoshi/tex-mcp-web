@@ -545,6 +545,37 @@ def test_a_folder_without_its_paper_says_what_brings_it(tmp_path: Path) -> None:
 
 
 @needs_browser
+def test_the_page_installs_as_an_app_whose_bar_takes_the_ground_of_the_theme(tmp_path: Path, monkeypatch) -> None:
+    """A page that asks for its token, opened from its link, installs as an app: the manifest
+    and its icons come with the page's cookie. The bar takes the ground of the theme shown."""
+    from tex_mcp_web import page_token
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\npage_token: true\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        browser = chrome.launch()
+        browser.prefer_scheme("dark")
+        browser.navigate(f"http://127.0.0.1:{port}/?token={page_token.read_token()}")
+        bar = lambda: browser.execute_script('return document.querySelector("meta[name=theme-color]").content')
+        wait_until(lambda: bar() == "#4a4944")
+        if chrome.KIND != "safari":
+            wait_until(lambda: browser.driver.execute_cdp_cmd("Page.getInstallabilityErrors", {})["installabilityErrors"] == [])
+        browser.execute_script('document.querySelector("#settings-btn").click()')
+        browser.execute_script('document.querySelector("[data-theme-choice=warm]").click()')
+        assert bar() == "#e7e1d7"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_the_bell_calls_an_agent_the_configuration_names(tmp_path: Path) -> None:
     """With agents in the configuration, the reviewer picks beside the bell which agent it
     calls, with the model and effort that agent lists. The bell is green for the agent picked
