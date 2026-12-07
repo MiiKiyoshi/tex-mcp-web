@@ -545,6 +545,36 @@ def test_a_folder_without_its_paper_says_what_brings_it(tmp_path: Path) -> None:
 
 
 @needs_browser
+def test_the_page_says_which_colour_scheme_each_of_its_themes_is(tmp_path: Path) -> None:
+    """A browser that paints light-only pages dark by itself, as a phone set to dark may, reads
+    from the page as it is sent that it has a light and a dark theme, and from each theme which
+    scheme it is: the page keeps its own dark theme and the PDF its own colours."""
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        sent = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode("utf-8")
+        assert '<meta name="color-scheme" content="light dark">' in sent
+        browser = chrome.launch()
+        browser.prefer_scheme("dark")
+        browser.navigate(f"http://127.0.0.1:{port}/")
+        scheme = lambda: browser.execute_script("return getComputedStyle(document.documentElement).colorScheme")
+        wait_until(lambda: scheme() == "dark")
+        for theme, expected in (("light", "light"), ("warm", "light"), ("dark", "dark")):
+            browser.execute_script('document.querySelector("#settings-btn").click()')
+            browser.execute_script(f'document.querySelector("[data-theme-choice={theme}]").click()')
+            assert scheme() == expected, theme
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_the_page_installs_as_an_app_whose_bar_takes_the_ground_of_the_theme(tmp_path: Path, monkeypatch) -> None:
     """A page that asks for its token, opened from its link, installs as an app: the manifest
     and its icons come with the page's cookie. The bar takes the ground of the theme shown."""
