@@ -36,10 +36,13 @@ button {
 }
 
 /* ----- topbar ----- */
+/* One row at every width. Its words stay on one line each, so a bar with less room than it
+   needs spills over its edge, and then gives way a step at a time (shared/bar-fit.js, with
+   the steps of page/top-bar.js). */
 .topbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  white-space: nowrap;
   gap: 1rem;
   padding: 0.2rem 0.8rem;
   background: var(--bg-elev);
@@ -77,7 +80,7 @@ button {
   font-size: var(--text-body);
   color: var(--fg-dim);
 }
-.topbar .actions { display: flex; gap: 0.5rem; }
+.topbar .actions { display: flex; flex: none; gap: 0.5rem; }
 .topbar button {
   padding: 0.1rem 0.55rem;
   font-size: var(--text-fine);
@@ -90,6 +93,25 @@ button {
 #files-btn, #more-btn, #settings-btn { display: inline-flex; align-items: center; line-height: 1; }
 #files-btn svg, #more-btn svg, #settings-btn svg { display: block; }
 .more { position: relative; display: inline-flex; }
+/* The steps of a bar that would spill over, in the order they are taken. The main file's
+   name goes. The buttons draw as icons, and Settings and connecting a paper to Overleaf are in
+   the ⋯ menu. The faces after the first go. The tabs and the buttons draw closer together. The
+   first face goes. The git buttons drop their counts. Last the tabs' names and the build's
+   status end in an ellipsis. A phone's bar starts with the first two taken. */
+.topbar.no-file .main-file { display: none; }
+.topbar.icons .wide-label, .topbar.icons #overleaf-live-label { display: none; }
+.topbar.icons .narrow-icon { display: block; }
+.topbar.icons #settings-btn, .topbar.icons .overleaf-live-btn.off { display: none; }
+.topbar.icons .more-menu #settings-menu-btn { display: block; }
+.topbar.one-face .overleaf-face:not(:first-child) { display: none; }
+.topbar.tight, .topbar.tight .actions { gap: 0.2rem; }
+.topbar.tight .view-tab { min-width: 0; padding: 0.2rem 0.3rem; }
+.topbar.tight button { padding-left: 0.25rem; padding-right: 0.25rem; }
+.topbar.faceless .overleaf-faces { display: none; }
+.topbar.countless .git-count { display: none; }
+.topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
+.topbar.tabs-cut .compile-status { flex-shrink: 100; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; }
 /* Who is in the Overleaf project: a face per person, a list of where they are. */
 .overleaf-live { position: relative; display: inline-flex; }
 .overleaf-live-btn { display: inline-flex; align-items: center; gap: 0.35rem; }
@@ -438,12 +460,13 @@ button {
 }
 
 @media (max-width: 560px) {
-  /* One row on a phone, as on the HTML review page: the tabs narrow, the status takes small
-     type, and Compile and Note draw as icons. */
-  .topbar { flex-wrap: nowrap; gap: 0.4rem; padding: 0.3rem 0.5rem; }
+  /* A phone's bar from the start, before the script has measured it: the main file's name is
+     gone and the buttons draw as icons, the tabs narrow, and the status takes small type and
+     gives up what the row lacks. */
+  .topbar { gap: 0.4rem; padding: 0.3rem 0.5rem; }
   .topbar .main-file { display: none; }
   .topbar .view-tab { min-width: 0; padding: 0.2rem 0.45rem; }
-  .topbar .compile-status { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-fine); }
+  .topbar .compile-status { overflow: hidden; min-width: 0; text-overflow: ellipsis; font-size: var(--text-fine); }
   .topbar .actions { gap: 0.3rem; }
   .topbar button { padding: 0.1rem 0.35rem; }
   .topbar .wide-label { display: none; }
@@ -456,17 +479,7 @@ button {
   .topbar #overleaf-live-label { display: none; }
   .view-tabs { order: 1; }
   .topbar .compile-status { order: 2; }
-  .topbar .actions { order: 3; flex: none; margin-left: auto; }
-  /* Still too wide, the bar gives way a step at a time (fitTopbar in page/top-bar.js). */
-  .topbar.one-face .overleaf-face:not(:first-child) { display: none; }
-  .topbar.tight, .topbar.tight .actions { gap: 0.2rem; }
-  .topbar.tight .view-tab { padding: 0.2rem 0.3rem; }
-  .topbar.tight button { padding-left: 0.25rem; padding-right: 0.25rem; }
-  .topbar.faceless .overleaf-faces { display: none; }
-  .topbar.countless .git-count { display: none; }
-  .topbar.tabs-cut .view-tabs { flex: 0 1 auto; min-width: 0; }
-  .topbar.tabs-cut .compile-status { flex-shrink: 100; }
-  .topbar.tabs-cut .view-tab { flex: 0 1 auto; min-width: 1.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar .actions { order: 3; margin-left: auto; }
   /* One row on a phone: the buttons draw smaller, the file's name gives up what the row
      lacks and ends in an ellipsis, and Saved ends the row in small type. */
   .source-toolbar { flex-wrap: nowrap; gap: 0.25rem; padding: 0.1rem 0.35rem; }

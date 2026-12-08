@@ -3872,6 +3872,8 @@ def test_a_whole_line_selected_in_the_editor_is_that_line_alone(tmp_path: Path) 
         shared.stop()
 
 
+# The steps the top bar takes while it would spill over, in their order (page/top-bar.js).
+TOPBAR_STEPS = ["no-file", "icons", "one-face", "tight", "faceless", "countless", "tabs-cut"]
 # Each text size Settings offers, read from the page, after the bars have been fitted again.
 TEXT_SIZES = 'return [...document.querySelectorAll("[data-text-choice]")].map((button) => button.dataset.textChoice)'
 FITTED = 'return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
@@ -3941,10 +3943,95 @@ def test_the_top_bar_fits_a_phone_at_every_text_size(tmp_path: Path) -> None:
         script('document.querySelector(\'[data-text-choice="150"]\').click()')
         script(FITTED)
         # At the largest size the bar takes its steps in their order, as many as the fonts
-        # of the system need, starting with the second face.
-        order = ["one-face", "tight", "faceless", "countless", "tabs-cut"]
+        # of the system need. A phone's bar starts with the first two taken, so the first to
+        # show is the second face.
         steps = script(bar)["steps"]
-        assert steps and steps == order[:len(steps)]
+        assert "one-face" in steps and steps == TOPBAR_STEPS[:len(steps)]
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_top_bar_is_one_row_at_every_width_and_gives_way_a_step_at_a_time(tmp_path: Path) -> None:
+    """Between a phone's width and a desktop's, as on a tablet held upright, the top bar is one
+    row as high as on a wide screen, at every text size, with both git buttons and two faces in
+    it: it fits its width, the page does not scroll sideways, and the tabs, Compile, the git
+    buttons, the ⋯ menu and the panel's button stay. It takes its steps in their order, and a
+    wide screen takes none. With one face and Send in it at 705px, only the main file's name
+    goes: the buttons keep their words and the build's status is whole."""
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.set_window_rect(width=1500, height=800)
+        browser.navigate(base)
+        script = browser.execute_script
+        wait_until(lambda: script('return document.querySelector("#overleaf-mode-hand-note").textContent !== ""'))
+        wait_until(lambda: script('return document.querySelector("#main-file").textContent') == "paper.tex")
+        # What the page draws in the bar, put in again before each reading: the faces of who is
+        # in the project, and the git buttons with their words and counts.
+        drawn = '''
+          const [faces, pull, push] = arguments;
+          for (const [id, button] of [["#git-pull-btn", pull], ["#git-push-btn", push]]) {
+            const node = document.querySelector(id);
+            node.hidden = button === null;
+            if (button === null) continue;
+            node.querySelector(".wide-label").textContent = button[0];
+            node.querySelector(".git-count").textContent = button[1];
+          }
+          document.querySelector("#overleaf-live-btn").hidden = true;
+          document.querySelector("#overleaf-live-faces").replaceChildren(...faces.map((initials) => {
+            const face = document.createElement("button");
+            face.className = "overleaf-face";
+            face.textContent = initials;
+            return face;
+          }));'''
+        bar = "return (async () => {" + drawn + '''
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const bar = document.querySelector(".topbar");
+          const status = document.querySelector("#compile-status");
+          const shown = (selector) => [...bar.querySelectorAll(selector)].some((part) => part.getBoundingClientRect().width > 0);
+          return {fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+                  height: bar.getBoundingClientRect().height,
+                  steps: [...bar.classList].filter((name) => name !== "topbar"),
+                  kept: ["#compile-btn", "#more-btn", "#sidebar-toggle-btn"].every(shown)
+                    && [pull, push].every((button, at) => button === null || shown(["#git-pull-btn", "#git-push-btn"][at]))
+                    && [...bar.querySelectorAll(".view-tab")].every((tab) => tab.getBoundingClientRect().width > 0),
+                  words: shown("#compile-btn .wide-label"), file: shown(".main-file"),
+                  status: status.scrollWidth <= status.clientWidth && status.getBoundingClientRect().width > 0};
+        })();'''
+        fullest = (["AL", "BP"], ["git pull", "3"], ["git push", "12"])
+        sizes = script(TEXT_SIZES)
+        assert len(sizes) >= 5
+        for size in sizes:
+            script(f'document.querySelector(\'[data-text-choice="{size}"]\').click()')
+            browser.set_window_rect(width=1500, height=800)
+            script(FITTED)
+            wide = script(bar, fullest)
+            assert wide["fits"] and wide["kept"] and wide["steps"] == [] and wide["file"] and wide["words"], (size, wide)
+            for width in (950, 705, 561):
+                browser.set_window_rect(width=width, height=800)
+                script(FITTED)
+                now = script(bar, fullest)
+                # One row: a status cut by an ellipsis sits a fraction of a pixel lower.
+                assert now["fits"] and now["kept"] and abs(now["height"] - wide["height"]) < 1, (width, size, now)
+                assert now["steps"] == TOPBAR_STEPS[:len(now["steps"])], (width, size, now)
+        # A tablet held upright, with one collaborator and commits to send by hand.
+        script('document.querySelector(\'[data-text-choice="100"]\').click()')
+        browser.set_window_rect(width=705, height=800)
+        script(FITTED)
+        upright = script(bar, (["G"], None, ["Send", "9"]))
+        assert upright["steps"] == ["no-file"] and upright["fits"] and upright["kept"], upright
+        assert upright["words"] and upright["status"] and not upright["file"], upright
     finally:
         if browser is not None:
             browser.quit()
