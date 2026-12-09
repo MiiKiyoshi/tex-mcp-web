@@ -3821,7 +3821,7 @@ def _translation_project(project, server, runner):
     server.translator = Translator(TranslationStore(project / ".tex-mcp-web" / "translations-korean.json"),
                                    [], project, runner=runner, language="Korean",
                                    command=["llm-tool", "--model", "mid"])
-    server.translator.start = lambda paragraphs: server.translator.translate(paragraphs) or True
+    server.translator.start = lambda paragraphs, context=(): server.translator.translate(paragraphs, context) or True
 
 
 def _echo_runner(calls):
@@ -3830,6 +3830,32 @@ def _echo_runner(calls):
         calls.append(["\n".join(lines) for lines in blocks.values()])
         return json.dumps({"t": {pid: ["T " + line.split()[0] for line in lines] for pid, lines in blocks.items()}})
     return runner
+
+
+@pytest.mark.asyncio
+async def test_a_paragraph_with_nothing_to_read_is_translated_once_and_not_asked_for_again(client, project):
+    tc, server = client
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(sorted(line for lines in blocks.values() for line in lines))
+        return json.dumps({"t": {pid: ["" if line.startswith("\\") else "T " + line.split()[0] for line in lines]
+                                 for pid, lines in blocks.items()}})
+
+    _translation_project(project, server, runner)
+    (project / "whole.tex").write_text(
+        "Words are here to read.\n\n\\input{parts/first}\n\\input{parts/second}\n\n\\bibliography{refs/main,refs/more}\n",
+        encoding="utf-8", newline="")
+    await tc.get("/translations?file=whole.tex")
+    asked = len(calls)
+
+    shown = await (await tc.get("/translations?file=whole.tex")).json()
+    assert shown["status"] == "ready"
+    assert [p["text"] for p in shown["paragraphs"]] == ["T Words", "\n", ""]
+    assert [p["lines"] for p in shown["paragraphs"][1:]] == [
+        [{"line": 3, "text": ""}, {"line": 4, "text": ""}], [{"line": 6, "text": ""}]]
+    assert len(calls) == asked
 
 
 @pytest.mark.asyncio

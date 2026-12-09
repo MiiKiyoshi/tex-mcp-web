@@ -9048,6 +9048,62 @@ def test_translation_numbers_its_source_lines_and_follows_the_editor(tmp_path: P
 
 
 @needs_browser
+def test_a_paragraph_with_nothing_to_read_shows_empty_lines_and_is_not_marked_as_waiting(
+        tmp_path: Path, monkeypatch) -> None:
+    """A paragraph the translator answers with empty lines, of one line or of several, is
+    translated: it shows its line numbers with nothing beside them, and only a paragraph
+    without a translation is marked as waiting for one."""
+    import pymupdf
+
+    def translated(command, prompt, cwd, system):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        return json.dumps({"t": {pid: ["" if line.startswith("\\") else "T " + line for line in lines]
+                                 for pid, lines in blocks.items()}})
+
+    monkeypatch.setattr("tex_mcp_web.translate.run_command", translated)
+    (tmp_path / "paper.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\nThe first paragraph has words.\n\n"
+        "\\input{parts/first}\n\\input{parts/second}\n\n\\bibliography{refs/main,refs/more}\n\n\\end{document}\n",
+        encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(
+        f"main: paper.tex\nport: {port}\ntranslation:\n  language: Korean\n  command: llm-tool --model mid\n",
+        encoding="utf-8")
+
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=1000)
+        browser.navigate(base)
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#translation-btn").textContent;') == "Translation: Korean")
+        browser.execute_script("""
+          document.querySelector("#translation-btn").click();
+          document.querySelector(".view-tab[data-view=split]").click();
+        """)
+        shown = """
+          return [...document.querySelectorAll(".translation-para")].map((item) => [item.className,
+            [...item.querySelectorAll(".translation-row")].map((row) => row.textContent)]);
+        """
+        wait_until(lambda: browser.execute_script(shown) == [
+            ["translation-para by-line", ["4T The first paragraph has words."]],
+            ["translation-para by-line", ["6", "7"]],
+            ["translation-para by-line", ["9"]]])
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_the_translation_says_what_it_waits_for_until_there_is_a_pdf(tmp_path: Path, monkeypatch) -> None:
     """With no PDF yet the translation has no page to follow. It says that it waits for the
     PDF, and after a failed build says so and opens Problems. A file chosen in it is

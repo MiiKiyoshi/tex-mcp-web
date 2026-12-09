@@ -6,11 +6,16 @@ from pathlib import Path
 import pytest
 
 from tex_mcp_web.translate import (
+    CONTEXT_HEAD,
+    GLOSSARY_LIMIT,
     Paragraph,
+    TRIES_NOTHING_USABLE,
     TranslationStore,
     Translator,
     build_request,
+    glossary_on,
     load_glossary,
+    paper_context,
     paragraph_key,
     parse_reply,
     split_paragraphs,
@@ -98,7 +103,7 @@ def test_key_ignores_reflowed_whitespace():
 
 
 def test_build_request_and_parse_reply_round_trip():
-    paragraphs = [Paragraph("f", 1, 1, "One two three."), Paragraph("f", 3, 3, "Four five six.")]
+    paragraphs = [Paragraph("f", 1, 1, "One two three."), Paragraph("f", 3, 3, "Four fusion cells.")]
     prompt, ids = build_request(paragraphs, ["fusion cell"])
     assert ids == ["p1", "p2"]
     assert "fusion cell" in prompt and json.dumps("One two three.") in prompt
@@ -110,8 +115,8 @@ def test_build_request_and_parse_reply_round_trip():
 
 def test_load_glossary_reads_term_names(tmp_path: Path):
     terms = tmp_path / "terms.md"
-    terms.write_text("# Terms\n\n- standard cell (16)\n- runtime (15), also run time\n- diffusion break (6)\n", encoding="utf-8", newline="")
-    assert load_glossary(terms) == ["standard cell", "runtime", "diffusion break"]
+    terms.write_text("# Terms\n\n- tide pool (16)\n- runtime (15), also run time\n- salt marsh (6)\n", encoding="utf-8", newline="")
+    assert load_glossary(terms) == ["tide pool", "runtime", "salt marsh"]
     assert load_glossary(tmp_path / "missing.md") == []
 
 
@@ -495,4 +500,144 @@ def test_changed_instructions_take_the_next_batch_of_the_job_already_running(tmp
     translator.translate(paragraphs)
     assert "Keep the terms in English." not in systems[0] and "Keep the terms in English." in systems[1]
     assert translator.missing(paragraphs) == []
+
+
+def test_a_batch_is_sent_only_the_glossary_terms_its_paragraphs_use():
+    paragraphs = [Paragraph("f", 1, 1, "The Tide Pools and their foxes meet a salt marsh.")]
+    glossary = ["tide pool", "fox", "salt marsh", "runtime", "pool", "marsh hen"]
+    assert glossary_on(glossary, paragraphs) == ["tide pool", "fox", "salt marsh", "pool"]
+    # A term inside a longer word is not one of its words.
+    assert glossary_on(["run"], [Paragraph("f", 1, 1, "The runtime grows.")]) == []
+    prompt, _ = build_request(paragraphs, ["runtime"])
+    assert "Glossary" not in prompt
+    # A term the source breaks over two lines, or ties, is still used.
+    broken = [Paragraph("f", 1, 2, "We walk by the tide\npool and the salt~marsh.")]
+    assert glossary_on(["tide pool", "salt marsh"], broken) == ["tide pool", "salt marsh"]
+    many = [f"term{index}" for index in range(GLOSSARY_LIMIT + 20)]
+    assert len(glossary_on(many, [Paragraph("f", 1, 1, " ".join(many))])) == GLOSSARY_LIMIT
+
+
+def test_a_reply_broken_somewhere_still_gives_every_whole_entry():
+    reply = '{"t": {"p1": ["하나", "둘"], "p2": "셋", "p3": ["넷", }}'
+    assert parse_reply(reply, ["p1", "p2", "p3"]) == {"p1": ["하나", "둘"], "p2": "셋"}
+    # A whole reply is read only in its t: an entry outside it is no translation.
+    whole = 'For example {"p1": "예시"} and then:\n```json\n{"t": {"p2": "둘"}}\n```'
+    assert parse_reply(whole, ["p1", "p2"]) == {"p2": "둘"}
+    # Chatter after the object does not hide it.
+    assert parse_reply('{"t": {"p1": "하나"}}\nDone {ok}', ["p1"]) == {"p1": "하나"}
+
+
+def test_a_reply_that_leaves_paragraphs_out_is_followed_by_a_call_for_those_alone(tmp_path: Path):
+    asked = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        asked.append(sorted(line for lines in blocks.values() for line in lines))
+        first = sorted(blocks)[0]
+        return json.dumps({"t": {first: ["KO " + line for line in blocks[first]]}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n\nEta theta iota.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert asked == [["Alpha beta gamma.", "Delta epsilon zeta.", "Eta theta iota."],
+                     ["Delta epsilon zeta.", "Eta theta iota."]]
+    assert translator.error is None
+    assert translator.missing(paragraphs) == paragraphs[2:]
+
+
+def test_replies_with_nothing_to_read_are_asked_again_and_do_not_stop_the_next_batch(tmp_path: Path, monkeypatch):
+    import tex_mcp_web.translate as translate
+
+    monkeypatch.setattr(translate, "BATCH", 1)
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(blocks["p1"][0])
+        if blocks["p1"][0].startswith("Alpha") and len(calls) < TRIES_NOTHING_USABLE:
+            return "I could not do that."
+        return json.dumps({"t": {"p1": ["KO " + line for line in blocks["p1"]]}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert calls == ["Alpha beta gamma."] * TRIES_NOTHING_USABLE + ["Delta epsilon zeta."]
+    assert translator.missing(paragraphs) == [] and translator.error is None
+
+    calls.clear()
+    failing = Translator(TranslationStore(tmp_path / "u.json"), [], tmp_path,
+                         runner=lambda prompt, cwd: calls.append(1) or "no json here")
+    failing.translate(paragraphs)
+    assert len(calls) == 2 * TRIES_NOTHING_USABLE
+    assert failing.error == "no JSON object in the reply: no json here"
+
+
+def test_the_title_and_abstract_go_before_a_batch_that_does_not_hold_them(tmp_path: Path):
+    source = ("\\documentclass{article}\n\\title{Keeping {Tea} Warm}\n\\begin{document}\n"
+              "\\begin{abstract}\n% a note\nWe keep tea   warm.\n\\end{abstract}\n\nBody words are here.\n")
+    context = paper_context(source)
+    assert [(part.label, part.text, part.line_start, part.line_end) for part in context] == [
+        ("Paper title", "Keeping {Tea} Warm", 2, 2), ("Paper abstract", "We keep tea warm.", 4, 7)]
+    assert paper_context("Just words here.\n") == []
+    said = CONTEXT_HEAD + "\nPaper title: Keeping {Tea} Warm\nPaper abstract: We keep tea warm.\n"
+    front, body = split_paragraphs(source, "a.tex")
+    assert (front.line_start, front.line_end, body.text) == (2, 7, "Body words are here.")
+    prompts = []
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
+                            runner=lambda prompt, cwd: prompts.append(prompt) or '{"t": {}}')
+    translator.translate([body], context)
+    assert prompts[0].startswith(said + "\nParagraphs (JSON):")
+    # A batch is not given, as context only, the words it is to translate itself.
+    assert build_request([front, body], [], context)[0].startswith("Paragraphs (JSON):")
+    apart = split_paragraphs("\\title{Keeping Tea Warm and Other Long Stories}\n\nMore words follow here.\n\n"
+                             "\\begin{abstract}\nWe keep tea warm.\n\\end{abstract}\n", "b.tex")
+    context = paper_context("\\title{Keeping Tea Warm and Other Long Stories}\n\nMore words follow here.\n\n"
+                            "\\begin{abstract}\nWe keep tea warm.\n\\end{abstract}\n")
+    assert [paragraph.line_start for paragraph in apart] == [1, 3, 5]
+    title, abstract = "Paper title: Keeping Tea Warm and Other Long Stories\n", "Paper abstract: We keep tea warm.\n"
+    assert build_request(apart[:1], [], context)[0].startswith(CONTEXT_HEAD + "\n" + abstract + "\nParagraphs")
+    assert build_request(apart[1:2], [], context)[0].startswith(CONTEXT_HEAD + "\n" + title + abstract + "\nParagraphs")
+    assert build_request(apart[2:], [], context)[0].startswith(CONTEXT_HEAD + "\n" + title + "\nParagraphs")
+    # The rule about the context is said with it, so a batch without context is not told it.
+    assert "context" not in system_prompt("Korean", None)
+
+
+def test_a_paragraph_answered_twice_with_empty_lines_is_kept_as_nothing_to_read(tmp_path: Path):
+    asked = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        asked.append(sorted(line for lines in blocks.values() for line in lines))
+        # Delta comes back empty once, by a slip; the lines of \input every time.
+        return json.dumps({"t": {pid: ["" if line.startswith("\\input") or (len(asked) == 1 and line.startswith("Delta"))
+                                       else "KO " + line for line in lines] for pid, lines in blocks.items()}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs(
+        "Alpha beta gamma.\n\nDelta epsilon zeta.\n\n\\input{parts/first}\n\\input{parts/second}\n", "a.tex")
+    translator.translate(paragraphs)
+    again = ["Delta epsilon zeta.", "\\input{parts/first}", "\\input{parts/second}"]
+    assert asked == [["Alpha beta gamma.", *again], again]
+    assert translator.missing(paragraphs) == [] and translator.error is None
+    assert [translator.store.shown(paragraph)[1] for paragraph in paragraphs] == [
+        ["KO Alpha beta gamma."], ["KO Delta epsilon zeta."], ["", ""]]
+    translator.translate(paragraphs)
+    assert len(asked) == 2      # what has nothing to read is not asked for again
+
+
+def test_paragraphs_the_last_reply_had_nothing_for_are_reported(tmp_path: Path):
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(len(blocks))
+        return json.dumps({"t": {pid: ["KO " + line for line in lines] for pid, lines in blocks.items()
+                                 if not lines[0].startswith("Delta")}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n\nEta theta iota.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert calls == [3, 1]
+    assert translator.error == "the reply had no translation for 1 paragraph"
+    assert translator.missing(paragraphs) == paragraphs[1:2]
 
