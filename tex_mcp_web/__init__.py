@@ -1,3 +1,3 @@
 """tex-mcp-web — agentic-first review tool for LaTeX papers."""
 
-__version__ = "0.16.3"
+__version__ = "0.16.4"
