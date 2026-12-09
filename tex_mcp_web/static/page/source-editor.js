@@ -60,8 +60,33 @@ function sourceWraps() {
   return localStorage.getItem("texMcpSourceWrap") !== "0";
 }
 
-function vimKeys() {
+function vimKeysChosen() {
   return localStorage.getItem("texMcpVimKeys") === "1";
+}
+
+// Vim's code is fetched the first time the viewer wants the keys, and the keys are on once it
+// is here.
+let vimCode = null;
+let vimCodeHere = false;
+
+function vimKeys() {
+  return vimKeysChosen() && vimCodeHere;
+}
+
+// Settled once the viewer's choice can be applied. The editor has the viewer's keys before it
+// takes one: a j pressed while Vim's code was still on its way was written into the file. Ace's
+// own loader never answers when the fetch fails, so the page fetches the code itself. A fetch
+// that fails leaves the ordinary keys, and the next time the keys are wanted it is tried again.
+function vimKeysReady() {
+  if (!vimKeysChosen() || vimCodeHere) return Promise.resolve();
+  vimCode ??= new Promise((done) => {
+    const script = document.createElement("script");
+    script.src = window.ace.config.moduleUrl("ace/keyboard/vim", "keybinding");
+    script.onload = () => { vimCodeHere = true; done(); };
+    script.onerror = () => { vimCode = null; script.remove(); done(); };
+    document.head.append(script);
+  });
+  return vimCode;
 }
 
 // With the leaf pressed beside + Comment, a comment on source text starts a thread for
@@ -350,25 +375,27 @@ export function createSourceEditor({
     editor.session.setScrollTop(Math.max(0, top - editor.renderer.scroller.clientHeight * at));
   }
 
+  // The editor and the menu set to the viewer's choice, called after vimKeysReady().
   function applyVimKeys() {
     const on = vimKeys();
     $("#source-vim-btn").setAttribute("aria-checked", String(on));
-    state.editor?.setKeyboardHandler(on ? "ace/keyboard/vim" : null, () => {
-      // Leaving Vim keys keeps Vim's block cursor, under which a click takes the character
-      // before the one clicked.
-      if (!on) {
-        state.editor.renderer.$blockCursor = false;
-        state.editor.textInput.getElement().readOnly = false;
-        return;
-      }
-      defineVimCommands(window.ace.require("ace/keyboard/vim").Vim, state.editor, {
-        compileFromKeys: () => compileAsked.tell(), saveSource, commentSourceSelection, showCommentAtCursor, showSourceSelectionInPdf,
-        goToDefinition: definitions.go, backFromDefinition: definitions.back, setSourceStatus,
-      });
-      holdKeysOutsideInsert(state.editor);
-      syncYanksToClipboard(state.editor);
-      keepInputAtCursor(state.editor);
+    if (!state.editor) return;
+    const vim = on ? window.ace.require("ace/keyboard/vim") : null;
+    state.editor.setKeyboardHandler(on ? vim.handler : null);
+    // Leaving Vim keys keeps Vim's block cursor, under which a click takes the character
+    // before the one clicked.
+    if (!on) {
+      state.editor.renderer.$blockCursor = false;
+      state.editor.textInput.getElement().readOnly = false;
+      return;
+    }
+    defineVimCommands(vim.Vim, state.editor, {
+      compileFromKeys: () => compileAsked.tell(), saveSource, commentSourceSelection, showCommentAtCursor, showSourceSelectionInPdf,
+      goToDefinition: definitions.go, backFromDefinition: definitions.back, setSourceStatus,
     });
+    holdKeysOutsideInsert(state.editor);
+    syncYanksToClipboard(state.editor);
+    keepInputAtCursor(state.editor);
   }
 
   // K with Vim keys, or Ctrl+Alt+K (Cmd+Option+K), opens in the comments the comment the
@@ -404,6 +431,9 @@ export function createSourceEditor({
     if (state.editor) return;
     if (!window.ace) throw new Error("Ace Editor did not load");
     window.ace.config.set("basePath", "/static/ace");
+    // The editor is made with the viewer's keys already here.
+    await vimKeysReady();
+    if (state.editor) return;
     state.editor = window.ace.edit("source-editor");
     state.editor.setTheme(editorTheme());
     // Ace restarts its cursor's blinking animation at every move, and Safari redrew the whole
@@ -604,8 +634,9 @@ export function createSourceEditor({
       localStorage.setItem("texMcpSourceWrap", sourceWraps() ? "0" : "1");
       applySourceWrap();
     });
-    $("#source-vim-btn").addEventListener("click", () => {
+    $("#source-vim-btn").addEventListener("click", async () => {
       localStorage.setItem("texMcpVimKeys", vimKeys() ? "0" : "1");
+      await vimKeysReady();
       applyVimKeys();
       state.editor?.focus();
     });

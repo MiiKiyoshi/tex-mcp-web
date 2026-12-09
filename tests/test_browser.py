@@ -5860,6 +5860,113 @@ def test_the_editor_holds_the_cursor_line_a_third_down_when_chosen(tmp_path: Pat
         shared.stop()
 
 
+# Vim's code as a slow or a broken connection brings it. "late" holds its fetch until the call
+# window.vimCode() lets it go, and "lost" fails the next fetch. window.vimCode is null until then.
+VIM_CODE = '''
+  window.vimCode = null;
+  let lost = arguments[0] === "lost";
+  for (const put of ["append", "appendChild"]) {
+    const really = document.head[put].bind(document.head);
+    document.head[put] = (node) => {
+      if (!String(node.src || "").includes("keybinding-vim")) return really(node);
+      if (lost) {
+        lost = false;
+        node.src = "/static/lost.js";
+        window.vimCode = "lost";
+      } else if (arguments[0] === "late") {
+        window.vimCode = () => really(node);
+        return node;
+      }
+      return really(node);
+    };
+  }
+'''
+
+
+@needs_browser
+def test_the_editor_has_its_vim_keys_before_it_takes_a_key(tmp_path: Path) -> None:
+    """With Vim keys chosen the source editor opens with them, however late their code comes: a j
+    pressed in it moves the cursor and is not written into the file. The menu marks the keys on
+    once the editor has them. When the code does not come, the editor opens with the ordinary
+    keys, and the menu fetches it again."""
+    import pymupdf
+
+    body = "\n".join(f"Line {n} of an invented body." for n in range(1, 61))
+    (tmp_path / "paper.tex").write_text(
+        f"\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n", encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1500, height=900)
+        browser.navigate(base)
+        script = lambda code, *given: browser.execute_script(code, script_args=given)
+        editor = 'const editor = (window.wrappedJSObject || window).ace.edit("source-editor");'
+        made = lambda: script('return document.querySelector("#source-editor").classList.contains("ace_editor")')
+        filled = lambda: made() and script(f'{editor} return editor.getValue().includes("Line 60")')
+        # Whether the menu marks the keys on, and whether the editor has them.
+        keys = lambda: script(f'{editor} return [document.querySelector("#source-vim-btn").getAttribute("aria-checked"),'
+                              ' Boolean(editor.$vimModeHandler)];')
+
+        def reload(chosen: str) -> None:
+            """The page loaded again on its PDF, with Vim keys chosen or not."""
+            script('document.querySelector("[data-view=pdf]").click();'
+                   ' localStorage.setItem("texMcpVimKeys", arguments[0])', chosen)
+            browser.navigate(base)
+            assert made() is False
+
+        # The code does not come: the editor opens with the ordinary keys, and the menu says so.
+        reload("1")
+        script(VIM_CODE, "lost")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(filled)
+        assert script("return window.vimCode") == "lost"
+        assert keys() == ["false", False]
+        # A press of Vim keys in the menu fetches it again.
+        script('document.querySelector("#source-vim-btn").click()')
+        wait_until(lambda: keys() == ["true", True])
+
+        # The code comes late: there is no editor to type in until it is here.
+        reload("1")
+        script(VIM_CODE, "late")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(lambda: script("return typeof window.vimCode") == "function")
+        assert made() is False
+        script("window.vimCode()")
+        wait_until(filled)
+        assert keys() == ["true", True]
+        text = script(f"{editor} return editor.getValue();")
+        script(f"{editor} editor.focus();")
+        type_keys(browser, ["j"] * 20)
+        wait_until(lambda: script(f"{editor} return editor.getCursorPosition().row;") == 20)
+        assert script(f"{editor} return editor.getValue();") == text
+
+        # Turned on in an open editor, the menu marks the keys on when the editor has them.
+        reload("0")
+        script('document.querySelector("[data-view=source]").click()')
+        wait_until(filled)
+        script(VIM_CODE, "late")
+        script('document.querySelector("#source-vim-btn").click()')
+        wait_until(lambda: script("return typeof window.vimCode") == "function")
+        assert keys() == ["false", False]
+        script("window.vimCode()")
+        wait_until(lambda: keys() == ["true", True])
+        assert script('return localStorage.getItem("texMcpVimKeys")') == "1"
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 @needs_browser
 def test_on_a_mac_the_page_names_the_keys_a_mac_has(tmp_path: Path) -> None:
     """A Mac holds the page's shortcuts with Cmd and Option. Its tooltips, every page of Help
