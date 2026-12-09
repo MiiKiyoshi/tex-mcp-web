@@ -111,8 +111,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 def _comment_to_dict(c: Comment) -> dict[str, Any]:
     d = c.to_dict()
-    # The reviewer wrote in it after the agent's last answer, so the page can remind them to
-    # call the agent.
+    # It holds words of the reviewer's that the agent has not answered, so the page can
+    # remind them to call the agent.
     if c.waiting():
         d["awaits_agent"] = True
     if c.overleaf_draft is not None:

@@ -32,7 +32,9 @@ def fill(path, texts):
 def test_round_trip(store):
     comments = [add(store), add(store, "다른 질문")]
     result = store.export_comments([c.id for c in comments])
-    assert set(result) == {"path", "sha256", "comment_ids"}
+    assert set(result) == {"path", "sha256", "comment_ids", "read_until"}
+    # How far each thread runs in the draft, for the reply written after reading it.
+    assert result["read_until"] == {c.id: c.thread[-1].at for c in comments}
     assert result["sha256"] == hashlib.sha256(Path(result["path"]).read_bytes()).hexdigest()
     text = "답변: αβ\n\n```python\nx = 1\n```\n# Heading\n<!-- ordinary comment -->"
     # Existing research prose is copied locally into the server-owned Reply block.

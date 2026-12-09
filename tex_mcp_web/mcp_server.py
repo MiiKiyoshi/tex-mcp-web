@@ -239,6 +239,37 @@ def write_cursor(watch_dir: Path, at: str) -> None:
     shared_file.replace(staging, path)
 
 
+def _marks_path(watch_dir: Path) -> Path:
+    return watch_dir / ".tex-mcp-web" / "agent-read.json"
+
+
+def read_marks(watch_dir: Path) -> dict[str, str]:
+    """By comment, the stamp of the last entry of its thread when the agent was last
+    handed it: by read_comments(new=True), whole by ids, or in a draft."""
+    path = _marks_path(watch_dir)
+    return json.loads(shared_file.read_text(path)) if path.exists() else {}
+
+
+def mark_read(watch_dir: Path, stamps: dict[str, str]) -> None:
+    if not stamps:
+        return
+    path = _marks_path(watch_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(f"{path.name}.{os.getpid()}")
+    staging.write_text(json.dumps({**read_marks(watch_dir), **stamps}), encoding="utf-8")
+    shared_file.replace(staging, path)
+
+
+def _unread(comment, mark: str | None) -> list:
+    """The entries the agent is handed, a request or the record of what became of its
+    proposal, that were written after *mark*, the stamp it was last handed the thread to.
+    With no mark nothing says how far that was, and nothing is called unread."""
+    if mark is None:
+        return []
+    return [entry for entry in comment.thread
+            if (entry.asks_agent or entry.applied or entry.rejected) and _moment(entry.at) > _moment(mark)]
+
+
 def _after(entry, moment: datetime | None) -> bool:
     if moment is None:
         return True
@@ -308,8 +339,8 @@ def _agent_entry(entry) -> dict[str, Any]:
     """One thread entry as an agent reads it, with a time it can hand back."""
     written = {key: value for key, value in entry.to_dict().items()
                # Only the agent's own entries can be rewritten, so only those carry the
-               # id to name them by.
-               if key != "id" or entry.author == "agent"}
+               # id to name them by. How far the agent had read is the store's own note.
+               if key != "read_until" and (key != "id" or entry.author == "agent")}
     written["at"] = short_time(entry.at)
     if "updated_at" in written:
         written["updated_at"] = short_time(written["updated_at"])
@@ -639,7 +670,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         ids: list[str] | None = None,
         new: Annotated[bool, Field(description="Only what the reviewer has written since the last call with new; cannot be combined with ids.")] = False,
         status: Literal["open", "resolved", "archived", "hidden", "all"] = "open",
-        unanswered: Annotated[bool, Field(description="Only threads where the reviewer wrote to you after the thread's last answer: your reply, your Overleaf draft, or a reply sent to Overleaf.")] = False,
+        unanswered: Annotated[bool, Field(description="Only threads with words of the reviewer's that no answer covers: your reply, your Overleaf draft, or a reply sent to Overleaf.")] = False,
         since: Annotated[str | None, Field(description="A time this server printed, like '09-19 00:52'; only what came after it.")] = None,
         until: Annotated[str | None, Field(description="A time this server printed; a search covers only what came up to the end of that minute.")] = None,
         find: Annotated[str | None, Field(description="Words to search for, ignoring case, in a thread's entries and its draft for Overleaf.")] = None,
@@ -652,9 +683,11 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
 
         ``new`` answers a Call agent press in one call. For each open thread it returns what
         the reviewer has written that no earlier call with ``new`` returned and no answer has
-        covered yet, with the thread's rev, which a write passes back. A thread's last answer
-        covers everything before it; an answer is your reply, your Overleaf draft, or a public
-        reply the reviewer sent to Overleaf. A suggestion the reviewer applied is returned
+        covered yet, with the thread's rev, which a write passes back. An answer is your
+        reply, your Overleaf draft, or a public reply the reviewer sent to Overleaf, and covers
+        what came before it. Your reply covers its thread only as far as you had read it, so
+        what the reviewer wrote in between comes as new, and the reply says so. A suggestion
+        the reviewer applied is returned
         once, as an entry marked applied with the lines it changed. Your wording is then in the
         file, and the entry needs no reply, except on a thread from Overleaf with no draft,
         where the change calls for a reply. A suggestion or an Overleaf draft the reviewer
@@ -713,6 +746,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             # shows an agent is cut to the minute.
             edge = moment if moment is not None else cursor_moment(watch_dir)
             fresh, latest = [], previous
+            handed: dict[str, str] = {}
             brought = _on_overleaf(watch_dir)
             from . import overleaf as _overleaf
 
@@ -724,7 +758,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             # arrives; the reviewer reopens it first, and it comes back open.
             for comment in store.list(status="open"):
                 # Unread and unanswered, both. The cursor says what has been carried
-                # before; the thread's last answer says what has been taken up already.
+                # before; the thread's answers say what has been taken up already.
                 # Asked for the first time there is no cursor, and the second half alone
                 # is what keeps that call off the whole history.
                 if comment.id in chosen:
@@ -755,10 +789,12 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 if quote is not None:
                     told["quote"] = quote
                 fresh.append(told)
+                handed[comment.id] = comment.thread[-1].at
                 newest = max((entry.at for entry in said), key=_moment)
                 # Moments, not their spelling: one written with another offset sorts wrong as text.
                 latest = newest if latest is None or _moment(newest) > _moment(latest) else latest
             _overleaf.carried(watch_dir, carried)
+            mark_read(watch_dir, handed)
             if latest is None:
                 # A quiet first call still fixes where the next one starts.
                 latest = datetime.now(timezone.utc).isoformat()
@@ -778,14 +814,19 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 return _err("ids must be unique")
             if save:
                 try:
-                    return _ok(store.export_comments(ids))
+                    draft = store.export_comments(ids)
                 except (OSError, KeyError, TypeError, ValueError) as error:
                     return _err(str(error))
+                mark_read(watch_dir, draft.pop("read_until"))
+                return _ok(draft)
             comments = []
+            handed: dict[str, str] = {}
             for comment_id in ids:
                 comment = store.get(comment_id)
                 if comment is None:
                     return _err(f"comment not found: {comment_id}")
+                if comment.thread:
+                    handed[comment_id] = comment.thread[-1].at
                 told = _agent_comment_to_dict(comment, watch_dir)
                 if moment is not None:
                     # Only what was said after that moment; the rest is already in mind.
@@ -793,6 +834,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                     told["replies"] = [_agent_entry(entry) for entry in comment.thread
                                        if _after(entry, moment)]
                 comments.append(told)
+            mark_read(watch_dir, handed)
             return _ok({"comments": comments})
         if save:
             return _err("save needs the ids of the threads to write out")
@@ -861,6 +903,8 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 listed["older"] = len(found) - limit
             return _ok(listed)
         summaries = []
+        marks = read_marks(watch_dir)
+        whole: dict[str, str] = {}
         for comment in store.list(status=_stored_status(status)):
             if (status != "all" and comment.shown_status != status) or not wanted(comment):
                 continue
@@ -870,6 +914,13 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             if moment is not None and (human is None or not _after(human, moment)):
                 continue
             request = human.text if human is not None else comment.text
+            # A row that shows all the agent has not been handed of its thread hands it
+            # over: one entry, the request the row carries, and whole. With no mark that
+            # is what waits for it.
+            late = (_unread(comment, marks[comment.id]) if comment.id in marks
+                    else comment.waiting(on_overleaf=comment.id in brought))
+            if human is not None and [entry.id for entry in late] == [human.id] and len(request) <= REQUEST_PREVIEW:
+                whole[comment.id] = comment.thread[-1].at
             summaries.append({
                 "id": comment.id,
                 # The token a write quotes back. Without it here, answering a thread costs
@@ -888,6 +939,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         # The newest threads, still in the order the paper reads in: a cap that dropped
         # them would hide exactly the requests the reviewer has just written.
         listed = {"comments": summaries[-limit:]}
+        mark_read(watch_dir, {row["id"]: whole[row["id"]] for row in listed["comments"] if row["id"] in whole})
         if len(summaries) > limit:
             listed["older"] = len(summaries) - limit
         return _ok(listed)
@@ -1066,12 +1118,17 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             return _ok({"id": comment.id, "status": comment.status,
                         "rev": revision_of(comment.updated)})
 
-        def stamp_for(comment_id: str) -> str:
-            """The stored stamp the given rev stands for, or a refusal if it moved on."""
+        def stamp_for(comment_id: str, answers: bool = False) -> str:
+            """The stored stamp the given rev stands for, or a refusal if it moved on. A
+            write that *answers* the thread is refused too while someone else has written
+            in it since the agent was last handed it: a rev may come from the agent's own
+            reply, and says then that nothing changed after it, not that what the reviewer
+            wrote before it was ever handed over."""
             target = store.get(comment_id)
             if target is None:
                 raise KeyError(comment_id)
-            if revision_of(target.updated) != rev:
+            marks = read_marks(watch_dir) if answers else {}
+            if revision_of(target.updated) != rev or _unread(target, marks[comment_id] if comment_id in marks else None):
                 raise ValueError("stale thread: comment changed since it was read")
             return target.updated
 
@@ -1087,7 +1144,16 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
             if action == "reply":
                 if not id or not text:
                     return _err("reply requires id and text")
-                return receipt(store.reply(id, text=text, author="agent", edits=edits or []))
+                # The reply answers its thread as far as it was handed over, so what the
+                # reviewer wrote in it since is still to come.
+                marks = read_marks(watch_dir)
+                mark = marks[id] if id in marks else None
+                written = store.reply(id, text=text, author="agent", edits=edits or [], read_until=mark)
+                if _unread(written, mark):
+                    return _ok({"id": written.id, "status": written.status, "rev": revision_of(written.updated),
+                                "note": "Words were written in this thread after you last read it, which "
+                                        "this reply does not answer. Read them with new or ids."})
+                return receipt(written)
             if action == "suggest":
                 if not id or not text or not changes or not rev:
                     return _err("suggest requires id, text, changes and rev")
@@ -1099,13 +1165,13 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                                 "moves onto them and accepts a suggestion")
                 pairs = [(change.old, change.new) for change in changes]
                 return receipt(store.suggest(
-                    id, stamp_for(id), text,
+                    id, stamp_for(id, answers=True), text,
                     lambda comment: derive_suggestion(watch_dir, comment.resolved_source, pairs),
                 ))
             if action == "withdraw":
                 if not id or not text or not rev:
                     return _err("withdraw requires id, text and rev")
-                return receipt(store.withdraw_suggestion(id, stamp_for(id), text))
+                return receipt(store.withdraw_suggestion(id, stamp_for(id, answers=True), text))
             if action == "overleaf":
                 from .comments import OverleafDraft
 
@@ -1120,7 +1186,7 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
                 if id not in _on_overleaf(watch_dir) and not drafted:
                     return _err("this comment did not come from Overleaf")
                 ranges, texts = _draft_ranges(watch_dir, edits or [])
-                written = store.draft_overleaf(id, stamp_for(id), OverleafDraft(text, ranges), texts)
+                written = store.draft_overleaf(id, stamp_for(id, answers=True), OverleafDraft(text, ranges), texts)
                 if written.overleaf_draft is not None and written.overleaf_draft.mine:
                     return _ok({"id": written.id, "status": written.status, "rev": revision_of(written.updated),
                                 "note": "The reviewer wrote this thread's first message themselves, so it stays "

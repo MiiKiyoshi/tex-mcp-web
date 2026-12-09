@@ -465,6 +465,9 @@ class ThreadEntry:
     # Set on the entry that records the reviewer rejecting the agent's suggestion or its
     # draft for Overleaf. Its text holds what was rejected, and it asks nothing.
     rejected: bool = False
+    # On a reply of the agent's: the stamp of the last entry it had been handed when it
+    # wrote. The reply answers the thread up to there.
+    read_until: str | None = None
 
     @property
     def asks_agent(self) -> bool:
@@ -489,6 +492,8 @@ class ThreadEntry:
             d["applied"] = True
         if self.rejected:
             d["rejected"] = True
+        if self.read_until is not None:
+            d["read_until"] = self.read_until
         return d
 
     @classmethod
@@ -505,6 +510,7 @@ class ThreadEntry:
             name=str(d["name"]) if "name" in d else None,
             applied="applied" in d,
             rejected="rejected" in d,
+            read_until=str(d["read_until"]) if "read_until" in d else None,
         )
 
 
@@ -620,6 +626,9 @@ class Comment:
         """The entries that wait for the agent: those asking it that came after the last
         answer the thread has, an entry the agent wrote or a reply sent to Overleaf, and
         after the draft the agent put up for Overleaf, which answers what came before it.
+        An entry of the agent's answers what stands before it, or only as far as the agent
+        had been handed the thread when it carries that stamp (read_until), so what the
+        reviewer wrote between the agent's reading and its reply still waits.
         A reply sent from a draft answers what came before the draft, so what the reviewer
         wrote while it waited to be sent still waits. On a thread from Overleaf with no
         draft, the record of a suggestion applied waits too, for the agent to draft the
@@ -633,7 +642,16 @@ class Comment:
         on the page do."""
         if self.hidden is not None:
             return []
-        answered = max((position for position, entry in enumerate(self.thread) if entry.author == "agent"), default=-1)
+        answered = -1
+        for position, entry in enumerate(self.thread):
+            if entry.author != "agent":
+                continue
+            if entry.read_until is None:
+                answered = position
+                continue
+            handed = _moment(entry.read_until)
+            answered = max([answered, *(earlier for earlier in range(position)
+                                        if _moment(self.thread[earlier].at) <= handed)])
         # Up to when each reply sent to Overleaf answers: its draft's moment, or its own.
         # A draft rejected answers up to its moment as one sent does.
         sent = max((_moment(entry.draft_at or entry.at) for entry in self.thread
@@ -1595,6 +1613,7 @@ class CommentStore:
         new_status: Status | None = None,
         name: str | None = None,
         resolved_at: str | None = None,
+        read_until: str | None = None,
     ) -> Comment:
         """Locate a comment, append a thread entry, optionally update status.
 
@@ -1609,9 +1628,8 @@ class CommentStore:
                 if c.id == comment_id:
                     now = _now()
                     if text.strip() or edits:
-                        c.thread.append(
-                            ThreadEntry(author=author, at=now, text=text, edits=list(edits or []), name=name)
-                        )
+                        c.thread.append(ThreadEntry(author=author, at=now, text=text, edits=list(edits or []),
+                                                    name=name, read_until=read_until))
                     if new_status is not None:
                         c.status = new_status
                         c.resolved = (resolved_at or now) if new_status == "resolved" else None
@@ -1629,7 +1647,9 @@ class CommentStore:
 
         with self._locked():
             by_id = {comment.id: comment for comment in self._all()}
-            return export(self.path.parent / "drafts", [by_id[key].to_dict() for key in comment_ids])
+            draft = export(self.path.parent / "drafts", [by_id[key].to_dict() for key in comment_ids])
+            # How far each thread runs in the draft, which is how far its reader has it.
+            return {**draft, "read_until": {key: by_id[key].thread[-1].at for key in comment_ids if by_id[key].thread}}
 
     def reply_file(self, path: str, edits: list[str] | None = None) -> list[Comment]:
         from .comment_drafts import load
@@ -1704,11 +1724,13 @@ class CommentStore:
         author: Author,
         edits: list[str] | None = None,
         name: str | None = None,
+        read_until: str | None = None,
     ) -> Comment:
-        """*name* is who wrote *text* on Overleaf, for a message brought in from there."""
+        """*name* is who wrote *text* on Overleaf, for a message brought in from there.
+        *read_until* is the stamp of the last entry the agent had been handed, on its reply."""
         if not text.strip():
             raise ValueError("reply text must not be empty")
-        return self._append_entry(comment_id, author, text, edits=edits, name=name)
+        return self._append_entry(comment_id, author, text, edits=edits, name=name, read_until=read_until)
 
     def suggest(
         self,

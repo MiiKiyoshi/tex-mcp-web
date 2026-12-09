@@ -2548,6 +2548,134 @@ def test_resolve_section_to_source_returns_none_for_unknown(project):
 
 
 @pytest.mark.asyncio
+async def test_what_the_reviewer_writes_between_a_read_and_the_reply_still_reaches_the_agent(bound_project, project) -> None:
+    """The reviewer writes again in a thread after the agent has read it and before the
+    agent's reply lands. The reply answers what the agent had been given and says that
+    words are left unread, so the later word still waits: the press counts it,
+    read_comments(new=True) hands it over, and read_comments(unanswered=True) lists its
+    thread until the agent answers it. What the agent read whole, or in a draft, and then
+    answered is not handed to it again."""
+    pytest.importorskip("mcp")
+    from tex_mcp_web.comments import CommentStore, PaperAnchor
+    from tex_mcp_web.mcp_server import create_server
+
+    mcp = create_server(bound_project)
+    store = CommentStore(project / ".tex-mcp-web" / "comments.json")
+    server = TexMcpWebServer(Config(main="paper.tex", config_path=project / ".tex-mcp-web.yaml"))
+
+    async def call(tool: str, **arguments) -> dict:
+        return json.loads((await mcp.call_tool(tool, arguments))[0].text)
+
+    async def new() -> list[tuple[str, list[str]]]:
+        return [(c["id"], [e["text"] for e in c["entries"]]) for c in (await call("read_comments", new=True))["comments"]]
+
+    async def unanswered() -> list[str]:
+        return [c["id"] for c in (await call("read_comments", unanswered=True))["comments"]]
+
+    async def reply(text: str) -> dict:
+        told = await call("write_comments", action="reply", id=asked.id, text=text)
+        assert told["id"] == asked.id
+        return told
+
+    def waits() -> bool:
+        return bool(store.get(asked.id).waiting())
+
+    asked = store.add(PaperAnchor(), "Tighten the opening.")
+    assert await new() == [(asked.id, ["Tighten the opening."])]
+    store.reply(asked.id, "And name the source.", author="human")
+    assert (await reply("Tightened."))["note"] == (
+        "Words were written in this thread after you last read it, which this reply does not answer. "
+        "Read them with new or ids.")
+    seen = (server._review_line(), await new(), await unanswered())
+    assert "1 new comments" in seen[0], seen
+    assert seen[1] == [(asked.id, ["And name the source."])], seen
+    assert seen[2] == [asked.id], seen
+    # Handed over, it is not new again, and it waits until the agent answers it.
+    assert "no new comments" in server._review_line()
+    assert await new() == [] and await unanswered() == [asked.id]
+    assert "note" not in await reply("Named it.")
+    assert await new() == [] and await unanswered() == []
+    # How far it had read is the store's note, and the agent is not shown it.
+    whole = (await call("read_comments", ids=[asked.id]))["comments"][0]
+    assert "read_until" in store.get(asked.id).thread[-1].to_dict() and "read_until" not in json.dumps(whole)
+
+    # Another connection reads where the thread was handed to from the project.
+    for reading in ({"ids": [asked.id]}, {"ids": [asked.id], "save": True}):
+        store.reply(asked.id, "One more thing.", author="human")
+        await call("read_comments", **reading)
+        store.reply(asked.id, "And another.", author="human")
+        mcp = create_server(bound_project)
+        await reply("Done.")
+        assert await new() == [(asked.id, ["And another."])], reading
+        await reply("Both done.")
+        assert await new() == [] and await unanswered() == [], reading
+
+    # A row of a listing that carries the one request not yet handed over, whole, hands its
+    # thread over, and the reply made from it answers. A row that carries less does not: of
+    # two requests it shows the last, and a long one it shows cut.
+    async def listed() -> list[str]:
+        return [c["request"] for c in (await call("read_comments", unanswered=True))["comments"]]
+
+    store.reply(asked.id, "A short one.", author="human")
+    assert await listed() == ["A short one."]
+    assert "note" not in await reply("Did it.") and not waits() and await new() == []
+    from tex_mcp_web.mcp_server import REQUEST_PREVIEW
+
+    long = "Rewrite this paragraph so that it " + "says more " * 12 + "at the end."
+    assert len(long) > REQUEST_PREVIEW
+    for written, shown in ((["First of two.", "Second of two."], "Second of two."),
+                           ([long], long[:REQUEST_PREVIEW] + "…")):
+        for text in written:
+            store.reply(asked.id, text, author="human")
+        assert await listed() == [shown]
+        assert "note" in await reply("Did that.") and waits(), written
+        assert await new() == [(asked.id, written)]
+        assert "note" not in await reply("Did those.") and not waits(), written
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_takes_a_rev_is_refused_while_a_later_word_is_unread(bound_project, project) -> None:
+    """A reply gives back its thread's rev, which says nothing changed after that reply,
+    not that the agent has read what the reviewer wrote before it. A suggestion, a
+    withdrawal and a draft for Overleaf made with that rev would answer words never
+    handed over, and are refused until the agent has been handed them."""
+    pytest.importorskip("mcp")
+    from tex_mcp_web import overleaf
+    from tex_mcp_web.comments import CommentStore, PaperAnchor
+    from tex_mcp_web.mcp_server import create_server
+
+    mcp = create_server(bound_project)
+    store = CommentStore(project / ".tex-mcp-web" / "comments.json")
+
+    async def call(tool: str, **arguments) -> dict:
+        return json.loads((await mcp.call_tool(tool, arguments))[0].text)
+
+    async def new() -> list[tuple[str, list[str]]]:
+        return [(c["id"], [e["text"] for e in c["entries"]]) for c in (await call("read_comments", new=True))["comments"]]
+
+    asked = store.add(PaperAnchor(), "Tighten the opening.", name="Ann")
+    overleaf.ledger_path(project).write_text(json.dumps({"t1": {"comment": asked.id, "messages": 1}}),
+                                             encoding="utf-8", newline="")
+    assert await new() == [(asked.id, ["Tighten the opening."])]
+    store.reply(asked.id, "And name the source.", author="human")
+    rev = (await call("write_comments", action="reply", id=asked.id, text="Tightened."))["rev"]
+    writes = ({"action": "suggest", "changes": [{"old": "Some prose", "new": "Prose"}]},
+              {"action": "withdraw"}, {"action": "overleaf"})
+    for write in writes:
+        refused = await call("write_comments", id=asked.id, text="Shorter.", rev=rev, **write)
+        assert "stale thread" in refused.get("error", ""), (write, refused)
+    # An entry of its own is the agent's to rewrite whatever it has read.
+    mine = store.get(asked.id).thread[-1].id
+    rev = (await call("write_comments", action="edit", id=asked.id, entry=mine, text="Tightened it.", rev=rev))["rev"]
+
+    assert await new() == [(asked.id, ["And name the source."])]
+    for write in writes:
+        told = await call("write_comments", id=asked.id, text="Shorter.", rev=rev, **write)
+        assert "stale thread" not in told.get("error", ""), (write, told)
+        rev = (await call("read_comments", ids=[asked.id]))["comments"][0]["rev"]
+
+
+@pytest.mark.asyncio
 async def test_a_press_counts_the_threads_new_gives_by_the_rule_unanswered_lists_by(bound_project, project) -> None:
     """Of eight open threads the reviewer wrote in, one waits for the agent: a suggestion
     applied asks nothing, and a draft for Overleaf answers what its thread said before it.
@@ -4517,6 +4645,18 @@ async def test_with_overleaf_picked_a_coauthor_asks_the_agent_only_in_a_picked_t
         assert await new() == {asked.id: ["Which words?"]}
         assert overleaf.picked(project) == set()
         assert await new() == {}
+        # A coauthor writes again and the thread is not picked: the agent is not called
+        # for it, and it does not draft the public reply past words it has not read.
+        async def write(**arguments) -> dict:
+            return json.loads((await mcp.call_tool("write_comments", {"id": asked.id, **arguments}))[0].text)
+
+        store.reply(asked.id, "And in which section?", author="human", name="Ann")
+        assert "no new comments" in server._review_line() and await new() == {}
+        replied = await write(action="reply", text="Noted.")
+        assert "note" in replied
+        assert "stale thread" in (await write(action="overleaf", text="In section 2.", rev=replied["rev"]))["error"]
+        whole = json.loads((await mcp.call_tool("read_comments", {"ids": [asked.id]}))[0].text)["comments"][0]
+        assert "error" not in await write(action="overleaf", text="In section 2.", rev=whole["rev"])
         # A press with no body still calls.
         assert (await client.post("/review-request")).status == 200
     finally:

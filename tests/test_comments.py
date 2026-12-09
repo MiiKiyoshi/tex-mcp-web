@@ -1004,6 +1004,24 @@ def test_a_comment_placed_anew_follows_edits_from_the_text_it_was_placed_on(stor
     assert (moved.resolved_source, words) == (ResolvedSource("paper.tex", 1, 1, at + 6, at + 11), "ZZZZZ")
 
 
+def test_a_reply_answers_its_thread_as_far_as_the_agent_had_been_handed_it(store: CommentStore):
+    """A reply that says how far the agent had been handed the thread answers up to
+    there, so the reviewer's word written after that and before the reply still waits.
+    The reply that has it answers it. A reply that says nothing answers what stands
+    before it, and the stamp is kept in the store."""
+    asked = store.add(PaperAnchor(), "Ask")
+    more = store.reply(asked.id, "More", author="human")
+    early = store.reply(asked.id, "Answer", author="agent", read_until=asked.thread[-1].at)
+    assert [entry.text for entry in early.waiting()] == ["More"]
+    assert [entry.text for entry in CommentStore(store.path).get(asked.id).waiting()] == ["More"]
+    late = store.reply(asked.id, "And that", author="agent", read_until=more.thread[-1].at)
+    assert late.waiting() == []
+
+    plain = store.add(PaperAnchor(), "Ask")
+    store.reply(plain.id, "More", author="human")
+    assert store.reply(plain.id, "Answer", author="agent").waiting() == []
+
+
 def test_a_reply_sent_from_a_draft_answers_only_what_came_before_the_draft(store: CommentStore, monkeypatch):
     """The agent drafts a reply for Overleaf, the reviewer asks for something else in the thread,
     then sends the draft. The draft answered what came before it, and the reviewer's request
