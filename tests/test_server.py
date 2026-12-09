@@ -3693,7 +3693,7 @@ def _translation_project(project, server, runner):
     server.translator = Translator(TranslationStore(project / ".tex-mcp-web" / "translations-korean.json"),
                                    [], project, runner=runner, language="Korean",
                                    command=["llm-tool", "--model", "mid"])
-    server.translator.start = lambda paragraphs: server.translator.translate(paragraphs) or True
+    server.translator.start = lambda paragraphs, context="": server.translator.translate(paragraphs, context) or True
 
 
 def _echo_runner(calls):

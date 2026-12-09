@@ -96,7 +96,7 @@ from .overleaf_live import FILES, TRACKED, LivePresence
 from .overleaf_sync import HandSync, NotConnected, ProjectSync, Uploads
 from .completion import bib_entries, defined_commands, defined_environments, labels
 from .translate import (Translator, TranslationStore, command_label, load_glossary, split_paragraphs,
-                        store_name)
+                        paper_context, store_name)
 from .watcher import Watcher, is_watched_source, matches_patterns
 
 logger = logging.getLogger(__name__)
@@ -3196,7 +3196,7 @@ class TexMcpWebServer:
                            for p, (text, lines) in zip(paragraphs, shown)],
         }
         if missing:
-            translator.start(paragraphs)   # an error clears when this retry succeeds
+            translator.start(paragraphs, paper_context(text))   # an error clears when this retry succeeds
         return web.json_response(body)
 
     async def _handle_translate_again(self, request: web.Request) -> web.Response:
@@ -3218,10 +3218,11 @@ class TexMcpWebServer:
             path = self._resolve_source_path(raw_file)
         except web.HTTPException as error:
             return web.json_response({"error": error.text}, status=error.status)
-        paragraphs = split_paragraphs(self._read_source(path)[0], path.relative_to(self.watch_dir.resolve()).as_posix())
+        source = self._read_source(path)[0]
+        paragraphs = split_paragraphs(source, path.relative_to(self.watch_dir.resolve()).as_posix())
         translator = self._translator(language, command)
         sent = translator.again(paragraphs)
-        translator.start(paragraphs)
+        translator.start(paragraphs, paper_context(source))
         return web.json_response({"sent": sent})
 
     async def _handle_translation_models(self, request: web.Request) -> web.Response:

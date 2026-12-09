@@ -10,7 +10,9 @@ from tex_mcp_web.translate import (
     TranslationStore,
     Translator,
     build_request,
+    glossary_on,
     load_glossary,
+    paper_context,
     paragraph_key,
     parse_reply,
     split_paragraphs,
@@ -98,7 +100,7 @@ def test_key_ignores_reflowed_whitespace():
 
 
 def test_build_request_and_parse_reply_round_trip():
-    paragraphs = [Paragraph("f", 1, 1, "One two three."), Paragraph("f", 3, 3, "Four five six.")]
+    paragraphs = [Paragraph("f", 1, 1, "One two three."), Paragraph("f", 3, 3, "Four fusion cells.")]
     prompt, ids = build_request(paragraphs, ["fusion cell"])
     assert ids == ["p1", "p2"]
     assert "fusion cell" in prompt and json.dumps("One two three.") in prompt
@@ -496,3 +498,82 @@ def test_changed_instructions_take_the_next_batch_of_the_job_already_running(tmp
     assert "Keep the terms in English." not in systems[0] and "Keep the terms in English." in systems[1]
     assert translator.missing(paragraphs) == []
 
+
+def test_a_batch_is_sent_only_the_glossary_terms_its_paragraphs_use():
+    paragraphs = [Paragraph("f", 1, 1, "The Tide Pools and their foxes meet a salt marsh.")]
+    glossary = ["tide pool", "fox", "salt marsh", "runtime", "pool", "marsh hen"]
+    assert glossary_on(glossary, paragraphs) == ["tide pool", "fox", "salt marsh", "pool"]
+    # A term inside a longer word is not one of its words.
+    assert glossary_on(["run"], [Paragraph("f", 1, 1, "The runtime grows.")]) == []
+    prompt, _ = build_request(paragraphs, ["runtime"])
+    assert "Glossary" not in prompt
+    many = [f"term{index}" for index in range(60)]
+    assert len(glossary_on(many, [Paragraph("f", 1, 1, " ".join(many))])) == 40
+
+
+def test_a_reply_broken_somewhere_still_gives_every_whole_entry():
+    reply = '{"t": {"p1": ["하나", "둘"], "p2": "셋", "p3": ["넷", }}'
+    assert parse_reply(reply, ["p1", "p2", "p3"]) == {"p1": ["하나", "둘"], "p2": "셋"}
+    # A whole reply is read only in its t: an entry outside it is no translation.
+    whole = 'For example {"p1": "예시"} and then:\n```json\n{"t": {"p2": "둘"}}\n```'
+    assert parse_reply(whole, ["p1", "p2"]) == {"p2": "둘"}
+    # Chatter after the object does not hide it.
+    assert parse_reply('{"t": {"p1": "하나"}}\nDone {ok}', ["p1"]) == {"p1": "하나"}
+
+
+def test_a_reply_that_leaves_paragraphs_out_is_followed_by_a_call_for_those_alone(tmp_path: Path):
+    asked = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        asked.append(sorted(line for lines in blocks.values() for line in lines))
+        first = sorted(blocks)[0]
+        return json.dumps({"t": {first: ["KO " + line for line in blocks[first]]}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n\nEta theta iota.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert asked == [["Alpha beta gamma.", "Delta epsilon zeta.", "Eta theta iota."],
+                     ["Delta epsilon zeta.", "Eta theta iota."]]
+    assert translator.error is None
+    assert translator.missing(paragraphs) == paragraphs[2:]
+
+
+def test_replies_with_nothing_to_read_are_asked_again_and_do_not_stop_the_next_batch(tmp_path: Path, monkeypatch):
+    import tex_mcp_web.translate as translate
+
+    monkeypatch.setattr(translate, "BATCH", 1)
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(blocks["p1"][0])
+        if blocks["p1"][0].startswith("Alpha") and len(calls) < 3:
+            return "I could not do that."
+        return json.dumps({"t": {"p1": ["KO " + line for line in blocks["p1"]]}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert calls == ["Alpha beta gamma."] * 3 + ["Delta epsilon zeta."]
+    assert translator.missing(paragraphs) == [] and translator.error is None
+
+    calls.clear()
+    failing = Translator(TranslationStore(tmp_path / "u.json"), [], tmp_path,
+                         runner=lambda prompt, cwd: calls.append(1) or "no json here")
+    failing.translate(paragraphs)
+    assert len(calls) == 6
+    assert failing.error == "no JSON object in the reply: no json here"
+
+
+def test_the_title_and_abstract_go_before_each_batch_as_context(tmp_path: Path):
+    source = ("\\documentclass{article}\n\\title{Keeping {Tea} Warm}\n\\begin{document}\n"
+              "\\begin{abstract}\n% a note\nWe keep tea   warm.\n\\end{abstract}\n\nBody words are here.\n")
+    context = paper_context(source)
+    assert context == "Paper title: Keeping {Tea} Warm\nPaper abstract: We keep tea warm.\n"
+    assert paper_context("Just words here.\n") == ""
+    prompts = []
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
+                            runner=lambda prompt, cwd: prompts.append(prompt) or '{"t": {}}')
+    translator.translate(split_paragraphs("Body words are here.\n", "a.tex"), context)
+    assert prompts[0].startswith(context + "\nParagraphs (JSON):")

@@ -35,12 +35,22 @@ logger = logging.getLogger(__name__)
 # Paragraphs sent in one call; a page rarely holds more.
 BATCH = 24
 TIMEOUT = 600
+# Glossary terms sent with a batch: only those its paragraphs use, at most this many.
+GLOSSARY_LIMIT = 40
+# Calls for a batch whose reply left paragraphs out, asking each time for those alone; one more
+# when the replies gave none at all, which is mostly a model's one-off slip of the format.
+TRIES = 2
+TRIES_NOTHING_USABLE = 3
+# Characters of the abstract sent with each batch as the paper's context.
+CONTEXT_LIMIT = 1200
 
 SYSTEM_PROMPT = """You translate paragraphs of a research paper, written in LaTeX source, into {language} for the paper's own authors, who read the translation beside the PDF.
 Rules:
 - Fluent, natural academic {language}; faithful, no omissions, no additions.
-- Keep technical terms, method names, metrics and acronyms as the paper writes them; never transliterate them.
+- Keep the direction of comparisons, negation and the authors' degree of certainty.
+- Keep technical terms, method names, metrics and acronyms as the paper writes them; never transliterate them. Translate the sentence around them naturally: a particle or ending attaches right after the term (in Korean: cache는, API를).
 - Glossary terms listed in the request stay as written.
+- The paper's title and abstract, when the request gives them, are context only: translate just the paragraphs.
 - Render LaTeX as readable text: drop formatting commands (\\textit, ~), write a citation as [*], name a reference such as Fig.~\\ref{{x}} by its kind (the figure), keep inline math as written without $ signs.
 - Each paragraph comes as a JSON array of its source lines. Return an array with exactly as many strings, the i-th translating the i-th source line, so the translation lines up with the source line by line. Keep each line's own words on its line; where {language} word order forces a move, move as little as possible.
 - A line that holds only LaTeX markup with nothing to read becomes an empty string.
@@ -235,31 +245,115 @@ def load_glossary(terms_md: Path) -> list[str]:
     return terms
 
 
-def build_request(paragraphs: list[Paragraph], glossary: list[str]) -> tuple[str, list[str]]:
+def _occurs(text: str, term: str) -> bool:
+    """Whether *term* is in *text* as a word of its own, or with a plural's s or es; both
+    lowercase."""
+    if not term:
+        return False
+    for match in re.finditer(re.escape(term), text):
+        if match.start() and text[match.start() - 1].isalnum():
+            continue
+        rest = text[match.end():]
+        if rest.startswith("es") and not rest[2:3].isalnum():
+            return True
+        rest = rest.removeprefix("s")
+        if not rest[:1].isalnum():
+            return True
+    return False
+
+
+def glossary_on(glossary: list[str], paragraphs: list[Paragraph]) -> list[str]:
+    """The terms of *glossary* that *paragraphs* use: a long glossary does not lengthen every
+    request, and a term a batch does not use cannot mislead its translation."""
+    text = "\n".join(paragraph.text for paragraph in paragraphs).lower()
+    return [term for term in glossary if _occurs(text, term.strip().lower())][:GLOSSARY_LIMIT]
+
+
+_TITLE = re.compile(r"\\title\*?(?:\[[^\]]*\])?\{")
+_ABSTRACT = re.compile(r"\\begin\{abstract\}(.*?)(?:\\end\{abstract\}|$)", re.DOTALL)
+
+
+def paper_context(source: str) -> str:
+    """The paper's title and the start of its abstract, where the LaTeX *source* of a file
+    holds them, as lines that go before each batch of its paragraphs; empty when it holds
+    neither."""
+    text = "\n".join("" if line.lstrip().startswith("%") else _INLINE_COMMENT.sub("", line) for line in source.split("\n"))
+    lines = []
+    title = _TITLE.search(text)
+    end = _argument_end(text, title.end()) if title else None
+    if title and end is not None:
+        lines.append("Paper title: " + re.sub(r"\s+", " ", text[title.end():end]).strip())
+    abstract = _ABSTRACT.search(text)
+    if abstract and abstract.group(1).strip():
+        lines.append("Paper abstract: " + re.sub(r"\s+", " ", abstract.group(1)).strip()[:CONTEXT_LIMIT])
+    return "".join(line + "\n" for line in lines)
+
+
+def build_request(paragraphs: list[Paragraph], glossary: list[str], context: str = "") -> tuple[str, list[str]]:
     ids = [f"p{index + 1}" for index in range(len(paragraphs))]
     blocks = {pid: paragraph.text.split("\n") for pid, paragraph in zip(ids, paragraphs)}
-    prompt = ""
-    if glossary:
-        prompt += "Glossary (keep as written): " + ", ".join(glossary) + "\n\n"
+    prompt = context + "\n" if context else ""
+    used = glossary_on(glossary, paragraphs)
+    if used:
+        prompt += "Glossary (keep as written): " + ", ".join(used) + "\n\n"
     prompt += "Paragraphs (JSON):\n" + json.dumps(blocks, ensure_ascii=False)
     return prompt, ids
 
 
-def parse_reply(reply: str, ids: list[str]) -> dict[str, list[str] | str]:
-    """The ``{"t": {...}}`` object in the reply, restricted to *ids*: each a list of lines, or
-    a string where the reply gives one for the whole paragraph, and left out where it gives
-    nothing to read. The object is read from the reply's first ``{`` to its last ``}``, since
-    a tool may wrap it in a code fence or a line of its own."""
+def _whole_object(reply: str) -> dict | None:
+    """The JSON object the reply holds whole: in a code fence, from its first ``{``, or from
+    its first ``{`` to its last ``}``."""
+    decoder = json.JSONDecoder()
     start, end = reply.find("{"), reply.rfind("}")
-    try:
-        translated = json.loads(reply[start:end + 1]).get("t", {}) if 0 <= start < end else None
-    except ValueError:
-        translated = None
-    if translated is None:
-        raise ValueError("no JSON object in the reply: " + (reply.strip()[:300] or "it printed nothing"))
+    candidates = [body.strip().removeprefix("json").removeprefix("JSON").strip()
+                  for body in reply.split("```")[1::2]]
+    if start >= 0:
+        candidates += [reply[start:], reply[start:end + 1]]
+    for candidate in candidates:
+        try:
+            value, _ = decoder.raw_decode(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _entry(text: str, pid: str) -> Any:
+    """The first whole value of ``"<pid>": ...`` in *text*, a reply whose JSON is broken
+    elsewhere; None when it has none."""
+    key = json.dumps(pid)
+    decoder = json.JSONDecoder()
+    for match in re.finditer(re.escape(key) + r"\s*:\s*", text):
+        try:
+            value, _ = decoder.raw_decode(text, match.end())
+        except ValueError:
+            continue
+        if isinstance(value, (str, list)):
+            return value
+    return None
+
+
+def parse_reply(reply: str, ids: list[str]) -> dict[str, list[str] | str]:
+    """The translations of *ids* in the reply's ``{"t": {...}}``: each a list of lines, or a
+    string where the reply gives one for the whole paragraph, and left out where it gives
+    nothing to read. A tool may wrap the object in a code fence or a line of its own. A reply
+    whose JSON is broken somewhere still gives every entry that is whole, read one by one after
+    its ``"t"``, so one bad entry does not cost the rest of the batch. Raises only when the
+    reply has neither the object nor any such entry."""
+    whole = _whole_object(reply)
+    if whole is not None:
+        translated = whole.get("t", whole)
+        translated = translated if isinstance(translated, dict) else {}
+        values = {pid: translated.get(pid) for pid in ids}
+    else:
+        at = reply.find('"t"')
+        scope = reply[at:] if at >= 0 else reply
+        values = {pid: _entry(scope, pid) for pid in ids}
+        if all(value is None for value in values.values()):
+            raise ValueError("no JSON object in the reply: " + (reply.strip()[:300] or "it printed nothing"))
     found: dict[str, list[str] | str] = {}
-    for pid in ids:
-        value = translated.get(pid)
+    for pid, value in values.items():
         value = [str(line).strip() for line in value] if isinstance(value, list) else str(value or "").strip()
         if "".join(value):
             found[pid] = value
@@ -395,21 +489,17 @@ class Translator:
         with self._lock:
             return bool(self._pending)
 
-    def translate(self, paragraphs: list[Paragraph]) -> None:
-        """Translate what is missing now, in the calling thread."""
+    def translate(self, paragraphs: list[Paragraph], context: str = "") -> None:
+        """Translate what is missing now, in the calling thread, with *context* (paper_context())
+        before each batch."""
         with self._lock:
             todo = [p for p in self.missing(paragraphs) if p.key not in self._pending]
             self._pending.update(p.key for p in todo)
         try:
+            problem = None
             for start in range(0, len(todo), BATCH):
-                batch = todo[start:start + BATCH]
-                prompt, ids = build_request(batch, self.glossary)
-                found = parse_reply(self.runner(prompt, self.workdir), ids)
-                kept = {p.key: kept_entry(p, found[pid]) for pid, p in zip(ids, batch) if pid in found}
-                self.store.put_many(kept)
-                with self._lock:
-                    self._again.difference_update(kept)
-            self.error = None
+                problem = self._batch(todo[start:start + BATCH], context) or problem
+            self.error = problem
         except Exception as exc:  # reported to the panel; the next request retries
             logger.warning("translation failed: %s", exc)
             self.error = str(exc)
@@ -417,11 +507,39 @@ class Translator:
             with self._lock:
                 self._pending.difference_update(p.key for p in todo)
 
-    def start(self, paragraphs: list[Paragraph]) -> bool:
+    def _batch(self, batch: list[Paragraph], context: str) -> str | None:
+        """Translate *batch*, keeping each translation as it comes. A reply that leaves
+        paragraphs out, or gives nothing that can be read, is followed by a call for the
+        paragraphs still missing alone. Returns why a reply gave nothing, when the last one did.
+        A call that fails raises: a missing program or an expired login fails again at once."""
+        done: set[str] = set()
+        tries, replied, problem = 0, False, None
+        while tries < (TRIES_NOTHING_USABLE if replied and not done else TRIES):
+            tries += 1
+            left = [p for p in batch if p.key not in done]
+            if not left:
+                break
+            prompt, ids = build_request(left, self.glossary, context)
+            reply = self.runner(prompt, self.workdir)
+            replied = True
+            try:
+                found = parse_reply(reply, ids)
+            except ValueError as exc:
+                problem = str(exc)
+                continue
+            problem = None
+            kept = {p.key: kept_entry(p, found[pid]) for pid, p in zip(ids, left) if pid in found}
+            self.store.put_many(kept)
+            done.update(kept)
+            with self._lock:
+                self._again.difference_update(kept)
+        return problem
+
+    def start(self, paragraphs: list[Paragraph], context: str = "") -> bool:
         """Start a background job for the missing paragraphs; False when none or busy."""
         if self.busy() or not self.missing(paragraphs):
             return False
-        threading.Thread(target=self.translate, args=(paragraphs,), daemon=True).start()
+        threading.Thread(target=self.translate, args=(paragraphs, context), daemon=True).start()
         return True
 
     def check(self) -> None:
