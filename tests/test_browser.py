@@ -3956,7 +3956,7 @@ def test_the_top_bar_fits_a_phone_at_every_text_size(tmp_path: Path) -> None:
 @needs_browser
 def test_the_top_bar_is_one_row_at_every_width_and_gives_way_a_step_at_a_time(tmp_path: Path) -> None:
     """Between a phone's width and a desktop's, as on a tablet held upright, the top bar is one
-    row as high as on a wide screen, at every text size, with both git buttons and two faces in
+    row, no higher than on a wide screen, at every text size, with both git buttons and two faces in
     it: it fits its width, the page does not scroll sideways, and the tabs, Compile, the git
     buttons, the ⋯ menu and the panel's button stay. It takes its steps in their order, and a
     wide screen takes none. With one face and Send in it, the main file's name is the first
@@ -4023,8 +4023,10 @@ def test_the_top_bar_is_one_row_at_every_width_and_gives_way_a_step_at_a_time(tm
                 browser.set_window_rect(width=width, height=800)
                 script(FITTED)
                 now = script(bar, fullest)
-                # One row: once the faces, the tallest thing in it, are gone, it is a fraction of a pixel lower.
-                assert now["fits"] and now["kept"] and abs(now["height"] - wide["height"]) < 1, (width, size, now)
+                # One row: a second one would make it about twice as high. Once the faces, the tallest
+                # thing in it, are gone it is lower, by how far they stood over the buttons in the
+                # machine's fonts.
+                assert now["fits"] and now["kept"] and now["height"] <= wide["height"] + 1, (width, size, now, wide["height"])
                 assert now["steps"] == TOPBAR_STEPS[:len(now["steps"])], (width, size, now)
         # With one collaborator and commits to send by hand, as on a tablet held upright: the
         # widest width at which the bar takes a step, found between one where it takes none and
