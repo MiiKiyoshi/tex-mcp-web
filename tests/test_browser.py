@@ -3959,8 +3959,9 @@ def test_the_top_bar_is_one_row_at_every_width_and_gives_way_a_step_at_a_time(tm
     row as high as on a wide screen, at every text size, with both git buttons and two faces in
     it: it fits its width, the page does not scroll sideways, and the tabs, Compile, the git
     buttons, the ⋯ menu and the panel's button stay. It takes its steps in their order, and a
-    wide screen takes none. With one face and Send in it at 705px, only the main file's name
-    goes: the buttons keep their words and the build's status is whole."""
+    wide screen takes none. With one face and Send in it, the main file's name is the first
+    thing to go as the bar narrows, alone: the buttons keep their words and the build's status
+    is whole."""
     (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
     port = available_port()
     config_path = tmp_path / ".tex-mcp-web.yaml"
@@ -4022,16 +4023,27 @@ def test_the_top_bar_is_one_row_at_every_width_and_gives_way_a_step_at_a_time(tm
                 browser.set_window_rect(width=width, height=800)
                 script(FITTED)
                 now = script(bar, fullest)
-                # One row: a status cut by an ellipsis sits a fraction of a pixel lower.
+                # One row: once the faces, the tallest thing in it, are gone, it is a fraction of a pixel lower.
                 assert now["fits"] and now["kept"] and abs(now["height"] - wide["height"]) < 1, (width, size, now)
                 assert now["steps"] == TOPBAR_STEPS[:len(now["steps"])], (width, size, now)
-        # A tablet held upright, with one collaborator and commits to send by hand.
+        # With one collaborator and commits to send by hand, as on a tablet held upright: the
+        # widest width at which the bar takes a step, found between one where it takes none and
+        # a phone's. Where that is depends on the fonts of the machine, what goes first does not.
         script('document.querySelector(\'[data-text-choice="100"]\').click()')
-        browser.set_window_rect(width=705, height=800)
-        script(FITTED)
-        upright = script(bar, (["G"], None, ["Send", "9"]))
-        assert upright["steps"] == ["no-file"] and upright["fits"] and upright["kept"], upright
-        assert upright["words"] and upright["status"] and not upright["file"], upright
+
+        def at(width: int) -> dict:
+            browser.set_window_rect(width=width, height=800)
+            script(FITTED)
+            return script(bar, (["G"], None, ["Send", "9"]))
+
+        roomy, tight = 1500, 561
+        assert at(roomy)["steps"] == [] and at(tight)["steps"] != []
+        while roomy - tight > 2:
+            middle = (roomy + tight) // 2
+            roomy, tight = (roomy, middle) if at(middle)["steps"] else (middle, tight)
+        first = at(tight)
+        assert first["steps"] == ["no-file"] and first["fits"] and first["kept"], (tight, first)
+        assert first["words"] and first["status"] and not first["file"], (tight, first)
     finally:
         if browser is not None:
             browser.quit()
