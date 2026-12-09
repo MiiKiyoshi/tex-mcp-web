@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tex_mcp_web.translate import (
+    CONTEXT_HEAD,
     GLOSSARY_LIMIT,
     Paragraph,
     TRIES_NOTHING_USABLE,
@@ -571,14 +572,31 @@ def test_replies_with_nothing_to_read_are_asked_again_and_do_not_stop_the_next_b
     assert failing.error == "no JSON object in the reply: no json here"
 
 
-def test_the_title_and_abstract_go_before_each_batch_as_context(tmp_path: Path):
+def test_the_title_and_abstract_go_before_a_batch_that_does_not_hold_them(tmp_path: Path):
     source = ("\\documentclass{article}\n\\title{Keeping {Tea} Warm}\n\\begin{document}\n"
               "\\begin{abstract}\n% a note\nWe keep tea   warm.\n\\end{abstract}\n\nBody words are here.\n")
     context = paper_context(source)
-    assert context == "Paper title: Keeping {Tea} Warm\nPaper abstract: We keep tea warm.\n"
-    assert paper_context("Just words here.\n") == ""
+    assert [(part.label, part.text, part.line_start, part.line_end) for part in context] == [
+        ("Paper title", "Keeping {Tea} Warm", 2, 2), ("Paper abstract", "We keep tea warm.", 4, 7)]
+    assert paper_context("Just words here.\n") == []
+    said = CONTEXT_HEAD + "\nPaper title: Keeping {Tea} Warm\nPaper abstract: We keep tea warm.\n"
+    front, body = split_paragraphs(source, "a.tex")
+    assert (front.line_start, front.line_end, body.text) == (2, 7, "Body words are here.")
     prompts = []
     translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path,
                             runner=lambda prompt, cwd: prompts.append(prompt) or '{"t": {}}')
-    translator.translate(split_paragraphs("Body words are here.\n", "a.tex"), context)
-    assert prompts[0].startswith(context + "\nParagraphs (JSON):")
+    translator.translate([body], context)
+    assert prompts[0].startswith(said + "\nParagraphs (JSON):")
+    # A batch is not given, as context only, the words it is to translate itself.
+    assert build_request([front, body], [], context)[0].startswith("Paragraphs (JSON):")
+    apart = split_paragraphs("\\title{Keeping Tea Warm and Other Long Stories}\n\nMore words follow here.\n\n"
+                             "\\begin{abstract}\nWe keep tea warm.\n\\end{abstract}\n", "b.tex")
+    context = paper_context("\\title{Keeping Tea Warm and Other Long Stories}\n\nMore words follow here.\n\n"
+                            "\\begin{abstract}\nWe keep tea warm.\n\\end{abstract}\n")
+    assert [paragraph.line_start for paragraph in apart] == [1, 3, 5]
+    title, abstract = "Paper title: Keeping Tea Warm and Other Long Stories\n", "Paper abstract: We keep tea warm.\n"
+    assert build_request(apart[:1], [], context)[0].startswith(CONTEXT_HEAD + "\n" + abstract + "\nParagraphs")
+    assert build_request(apart[1:2], [], context)[0].startswith(CONTEXT_HEAD + "\n" + title + abstract + "\nParagraphs")
+    assert build_request(apart[2:], [], context)[0].startswith(CONTEXT_HEAD + "\n" + title + "\nParagraphs")
+    # The rule about the context is said with it, so a batch without context is not told it.
+    assert "context" not in system_prompt("Korean", None)

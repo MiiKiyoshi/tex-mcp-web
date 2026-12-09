@@ -26,7 +26,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .shared import shared_file
 
@@ -41,8 +41,10 @@ GLOSSARY_LIMIT = 40
 # when the replies gave none at all, which is mostly a model's one-off slip of the format.
 TRIES = 2
 TRIES_NOTHING_USABLE = 3
-# Characters of the abstract sent with each batch as the paper's context.
+# Characters of the abstract sent with a batch as the paper's context, and the line that goes
+# before the context in the request.
 CONTEXT_LIMIT = 1200
+CONTEXT_HEAD = "About the paper, for context only and not to be translated:"
 
 SYSTEM_PROMPT = """You translate paragraphs of a research paper, written in LaTeX source, into {language} for the paper's own authors, who read the translation beside the PDF.
 Rules:
@@ -50,7 +52,6 @@ Rules:
 - Keep the direction of comparisons, negation and the authors' degree of certainty.
 - Keep technical terms, method names, metrics and acronyms as the paper writes them; never transliterate them. Translate the sentence around them naturally: a particle or ending attaches right after the term (in Korean: cache는, API를).
 - Glossary terms listed in the request stay as written.
-- The paper's title and abstract, when the request gives them, are context only: translate just the paragraphs.
 - Render LaTeX as readable text: drop formatting commands (\\textit, ~), write a citation as [*], name a reference such as Fig.~\\ref{{x}} by its kind (the figure), keep inline math as written without $ signs.
 - Each paragraph comes as a JSON array of its source lines. Return an array with exactly as many strings, the i-th translating the i-th source line, so the translation lines up with the source line by line. Keep each line's own words on its line; where {language} word order forces a move, move as little as possible.
 - A line that holds only LaTeX markup with nothing to read becomes an empty string.
@@ -279,26 +280,48 @@ _TITLE = re.compile(r"\\title\*?(?:\[[^\]]*\])?\{")
 _ABSTRACT = re.compile(r"\\begin\{abstract\}(.*?)(?:\\end\{abstract\}|$)", re.DOTALL)
 
 
-def paper_context(source: str) -> str:
+@dataclass(frozen=True)
+class Context:
+    """A part of the paper that tells a batch what the paper is about, and the source lines
+    that hold it."""
+    label: str
+    text: str
+    line_start: int
+    line_end: int
+
+
+def paper_context(source: str) -> list[Context]:
     """The paper's title and the start of its abstract, where the LaTeX *source* of a file
-    holds them, as lines that go before each batch of its paragraphs; empty when it holds
-    neither."""
+    holds them; empty when it holds neither."""
     text = "\n".join("" if line.lstrip().startswith("%") else _INLINE_COMMENT.sub("", line) for line in source.split("\n"))
-    lines = []
+
+    def part(label: str, start: int, end: int, words: str) -> Context:
+        return Context(label, re.sub(r"\s+", " ", words).strip()[:CONTEXT_LIMIT],
+                       text.count("\n", 0, start) + 1, text.count("\n", 0, end) + 1)
+
+    parts = []
     title = _TITLE.search(text)
     end = _argument_end(text, title.end()) if title else None
     if title and end is not None:
-        lines.append("Paper title: " + re.sub(r"\s+", " ", text[title.end():end]).strip())
+        parts.append(part("Paper title", title.start(), end, text[title.end():end]))
     abstract = _ABSTRACT.search(text)
     if abstract and abstract.group(1).strip():
-        lines.append("Paper abstract: " + re.sub(r"\s+", " ", abstract.group(1)).strip()[:CONTEXT_LIMIT])
-    return "".join(line + "\n" for line in lines)
+        parts.append(part("Paper abstract", abstract.start(), abstract.end(), abstract.group(1)))
+    return parts
 
 
-def build_request(paragraphs: list[Paragraph], glossary: list[str], context: str = "") -> tuple[str, list[str]]:
+def build_request(paragraphs: list[Paragraph], glossary: list[str],
+                  context: Sequence[Context] = ()) -> tuple[str, list[str]]:
+    """The request for *paragraphs* of one file, and their ids in it. The parts of *context*
+    go before them under CONTEXT_HEAD, except a part one of them holds: told that the paper's
+    title and abstract are context only, a model leaves the paragraph that holds them
+    untranslated, so a batch is told so only of words it is not to translate."""
     ids = [f"p{index + 1}" for index in range(len(paragraphs))]
     blocks = {pid: paragraph.text.split("\n") for pid, paragraph in zip(ids, paragraphs)}
-    prompt = context + "\n" if context else ""
+    about = "".join(f"{part.label}: {part.text}\n" for part in context
+                    if not any(paragraph.line_start <= part.line_end and part.line_start <= paragraph.line_end
+                               for paragraph in paragraphs))
+    prompt = f"{CONTEXT_HEAD}\n{about}\n" if about else ""
     used = glossary_on(glossary, paragraphs)
     if used:
         prompt += "Glossary (keep as written): " + ", ".join(used) + "\n\n"
@@ -495,9 +518,9 @@ class Translator:
         with self._lock:
             return bool(self._pending)
 
-    def translate(self, paragraphs: list[Paragraph], context: str = "") -> None:
-        """Translate what is missing now, in the calling thread, with *context* (paper_context())
-        before each batch."""
+    def translate(self, paragraphs: list[Paragraph], context: Sequence[Context] = ()) -> None:
+        """Translate what is missing now, in the calling thread, each batch with the parts of
+        *context* (paper_context() of the paragraphs' file) it does not hold itself."""
         with self._lock:
             todo = [p for p in self.missing(paragraphs) if p.key not in self._pending]
             self._pending.update(p.key for p in todo)
@@ -513,7 +536,7 @@ class Translator:
             with self._lock:
                 self._pending.difference_update(p.key for p in todo)
 
-    def _batch(self, batch: list[Paragraph], context: str) -> str | None:
+    def _batch(self, batch: list[Paragraph], context: Sequence[Context]) -> str | None:
         """Translate *batch*, keeping each translation as it comes. A reply that leaves
         paragraphs out, or gives nothing that can be read, is followed by a call for the
         paragraphs still missing alone. Returns why a reply gave nothing, when the last one did.
@@ -541,7 +564,7 @@ class Translator:
                 self._again.difference_update(kept)
         return problem
 
-    def start(self, paragraphs: list[Paragraph], context: str = "") -> bool:
+    def start(self, paragraphs: list[Paragraph], context: Sequence[Context] = ()) -> bool:
         """Start a background job for the missing paragraphs; False when none or busy."""
         if self.busy() or not self.missing(paragraphs):
             return False
