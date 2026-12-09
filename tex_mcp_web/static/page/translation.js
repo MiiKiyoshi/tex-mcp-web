@@ -205,7 +205,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
   // it showing that line; or one block beside the paragraph's lines.
   function translationItem(file, paragraph) {
     const attributes = {
-      class: ["translation-para", paragraph.lines ? "by-line" : "", paragraph.text ? "" : "pending",
+      class: ["translation-para", paragraph.lines ? "by-line" : "", paragraph.text == null ? "pending" : "",
         paragraph.on_page ? "on-page" : ""].filter(Boolean).join(" "),
       title: `Open ${file}:${paragraph.line_start}-${paragraph.line_end} in the editor`,
       data: { start: paragraph.line_start, end: paragraph.line_end },

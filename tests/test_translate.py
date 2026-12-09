@@ -600,3 +600,44 @@ def test_the_title_and_abstract_go_before_a_batch_that_does_not_hold_them(tmp_pa
     assert build_request(apart[2:], [], context)[0].startswith(CONTEXT_HEAD + "\n" + title + "\nParagraphs")
     # The rule about the context is said with it, so a batch without context is not told it.
     assert "context" not in system_prompt("Korean", None)
+
+
+def test_a_paragraph_answered_twice_with_empty_lines_is_kept_as_nothing_to_read(tmp_path: Path):
+    asked = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        asked.append(sorted(line for lines in blocks.values() for line in lines))
+        # Delta comes back empty once, by a slip; the lines of \input every time.
+        return json.dumps({"t": {pid: ["" if line.startswith("\\input") or (len(asked) == 1 and line.startswith("Delta"))
+                                       else "KO " + line for line in lines] for pid, lines in blocks.items()}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs(
+        "Alpha beta gamma.\n\nDelta epsilon zeta.\n\n\\input{parts/first}\n\\input{parts/second}\n", "a.tex")
+    translator.translate(paragraphs)
+    again = ["Delta epsilon zeta.", "\\input{parts/first}", "\\input{parts/second}"]
+    assert asked == [["Alpha beta gamma.", *again], again]
+    assert translator.missing(paragraphs) == [] and translator.error is None
+    assert [translator.store.shown(paragraph)[1] for paragraph in paragraphs] == [
+        ["KO Alpha beta gamma."], ["KO Delta epsilon zeta."], ["", ""]]
+    translator.translate(paragraphs)
+    assert len(asked) == 2      # what has nothing to read is not asked for again
+
+
+def test_paragraphs_the_last_reply_had_nothing_for_are_reported(tmp_path: Path):
+    calls = []
+
+    def runner(prompt, cwd):
+        blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
+        calls.append(len(blocks))
+        return json.dumps({"t": {pid: ["KO " + line for line in lines] for pid, lines in blocks.items()
+                                 if not lines[0].startswith("Delta")}})
+
+    translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
+    paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n\nEta theta iota.\n", "a.tex")
+    translator.translate(paragraphs)
+    assert calls == [3, 1]
+    assert translator.error == "the reply had no translation for 1 paragraph"
+    assert translator.missing(paragraphs) == paragraphs[1:2]
+

@@ -364,9 +364,9 @@ def _entry(text: str, pid: str) -> Any:
 
 
 def parse_reply(reply: str, ids: list[str]) -> dict[str, list[str] | str]:
-    """The translations of *ids* in the reply's ``{"t": {...}}``: each a list of lines, or a
-    string where the reply gives one for the whole paragraph, and left out where it gives
-    nothing to read. A tool may wrap the object in a code fence or a line of its own. A reply
+    """The translations of *ids* in the reply's ``{"t": {...}}``: each a list of lines, also
+    one of empty lines, or a string where the reply gives one for the whole paragraph, and left
+    out where the reply has no entry for it, an empty list or a blank string. A tool may wrap the object in a code fence or a line of its own. A reply
     whose JSON is broken somewhere still gives every entry that is whole, read one by one after
     its ``"t"``, so one bad entry does not cost the rest of the batch. Raises only when the
     reply has neither the object nor any such entry."""
@@ -384,7 +384,7 @@ def parse_reply(reply: str, ids: list[str]) -> dict[str, list[str] | str]:
     found: dict[str, list[str] | str] = {}
     for pid, value in values.items():
         value = [str(line).strip() for line in value] if isinstance(value, list) else str(value or "").strip()
-        if "".join(value):
+        if value:
             found[pid] = value
     return found
 
@@ -539,9 +539,16 @@ class Translator:
     def _batch(self, batch: list[Paragraph], context: Sequence[Context]) -> str | None:
         """Translate *batch*, keeping each translation as it comes. A reply that leaves
         paragraphs out, or gives nothing that can be read, is followed by a call for the
-        paragraphs still missing alone. Returns why a reply gave nothing, when the last one did.
-        A call that fails raises: a missing program or an expired login fails again at once."""
+        paragraphs still missing alone. A paragraph answered with an empty line for each of its
+        lines, such as one of \\input lines, has nothing to read: the second reply that says so
+        is kept, and the paragraph is not asked for again. Returns why paragraphs are still
+        missing, when the last reply brought none of them: the page then says so and asks again
+        as for a command that failed, not at once. A call that fails raises: a missing program
+        or an expired login fails again at once."""
         done: set[str] = set()
+        # Paragraphs a reply of this job gave an empty line for each line of.
+        empty: set[str] = set()
+        kept: dict[str, dict[str, Any]] = {}
         tries, replied, problem = 0, False, None
         while tries < (TRIES_NOTHING_USABLE if replied and not done else TRIES):
             tries += 1
@@ -551,17 +558,28 @@ class Translator:
             prompt, ids = build_request(left, self.glossary, context)
             reply = self.runner(prompt, self.workdir)
             replied = True
+            kept = {}
             try:
                 found = parse_reply(reply, ids)
             except ValueError as exc:
                 problem = str(exc)
                 continue
             problem = None
-            kept = {p.key: kept_entry(p, found[pid]) for pid, p in zip(ids, left) if pid in found}
+            for pid, paragraph in zip(ids, left):
+                if pid not in found:
+                    continue
+                entry = kept_entry(paragraph, found[pid])
+                if "".join(found[pid]) or (paragraph.key in empty and "lines" in entry):
+                    kept[paragraph.key] = entry
+                elif "lines" in entry:
+                    empty.add(paragraph.key)
             self.store.put_many(kept)
             done.update(kept)
             with self._lock:
                 self._again.difference_update(kept)
+        missing = sum(paragraph.key not in done for paragraph in batch)
+        if missing and problem is None and not kept:
+            problem = f"the reply had no translation for {missing} paragraph" + ("s" if missing > 1 else "")
         return problem
 
     def start(self, paragraphs: list[Paragraph], context: Sequence[Context] = ()) -> bool:
