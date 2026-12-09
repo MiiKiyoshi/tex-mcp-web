@@ -262,11 +262,17 @@ def _occurs(text: str, term: str) -> bool:
     return False
 
 
+def _spaced(text: str) -> str:
+    """*text* in lowercase, each run of spaces, line breaks and ties as one space."""
+    return re.sub(r"[\s~]+", " ", text).strip().lower()
+
+
 def glossary_on(glossary: list[str], paragraphs: list[Paragraph]) -> list[str]:
-    """The terms of *glossary* that *paragraphs* use: a long glossary does not lengthen every
-    request, and a term a batch does not use cannot mislead its translation."""
-    text = "\n".join(paragraph.text for paragraph in paragraphs).lower()
-    return [term for term in glossary if _occurs(text, term.strip().lower())][:GLOSSARY_LIMIT]
+    """The terms of *glossary* that *paragraphs* use, also where the source breaks a term over
+    two lines or ties its words: a long glossary does not lengthen every request, and a term a
+    batch does not use cannot mislead its translation."""
+    text = _spaced("\n".join(paragraph.text for paragraph in paragraphs))
+    return [term for term in glossary if _occurs(text, _spaced(term))][:GLOSSARY_LIMIT]
 
 
 _TITLE = re.compile(r"\\title\*?(?:\[[^\]]*\])?\{")

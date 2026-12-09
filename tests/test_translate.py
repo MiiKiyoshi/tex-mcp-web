@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from tex_mcp_web.translate import (
+    GLOSSARY_LIMIT,
     Paragraph,
+    TRIES_NOTHING_USABLE,
     TranslationStore,
     Translator,
     build_request,
@@ -507,8 +509,11 @@ def test_a_batch_is_sent_only_the_glossary_terms_its_paragraphs_use():
     assert glossary_on(["run"], [Paragraph("f", 1, 1, "The runtime grows.")]) == []
     prompt, _ = build_request(paragraphs, ["runtime"])
     assert "Glossary" not in prompt
-    many = [f"term{index}" for index in range(60)]
-    assert len(glossary_on(many, [Paragraph("f", 1, 1, " ".join(many))])) == 40
+    # A term the source breaks over two lines, or ties, is still used.
+    broken = [Paragraph("f", 1, 2, "We walk by the tide\npool and the salt~marsh.")]
+    assert glossary_on(["tide pool", "salt marsh"], broken) == ["tide pool", "salt marsh"]
+    many = [f"term{index}" for index in range(GLOSSARY_LIMIT + 20)]
+    assert len(glossary_on(many, [Paragraph("f", 1, 1, " ".join(many))])) == GLOSSARY_LIMIT
 
 
 def test_a_reply_broken_somewhere_still_gives_every_whole_entry():
@@ -548,21 +553,21 @@ def test_replies_with_nothing_to_read_are_asked_again_and_do_not_stop_the_next_b
     def runner(prompt, cwd):
         blocks = json.loads(prompt.split("Paragraphs (JSON):\n", 1)[1])
         calls.append(blocks["p1"][0])
-        if blocks["p1"][0].startswith("Alpha") and len(calls) < 3:
+        if blocks["p1"][0].startswith("Alpha") and len(calls) < TRIES_NOTHING_USABLE:
             return "I could not do that."
         return json.dumps({"t": {"p1": ["KO " + line for line in blocks["p1"]]}})
 
     translator = Translator(TranslationStore(tmp_path / "t.json"), [], tmp_path, runner=runner)
     paragraphs = split_paragraphs("Alpha beta gamma.\n\nDelta epsilon zeta.\n", "a.tex")
     translator.translate(paragraphs)
-    assert calls == ["Alpha beta gamma."] * 3 + ["Delta epsilon zeta."]
+    assert calls == ["Alpha beta gamma."] * TRIES_NOTHING_USABLE + ["Delta epsilon zeta."]
     assert translator.missing(paragraphs) == [] and translator.error is None
 
     calls.clear()
     failing = Translator(TranslationStore(tmp_path / "u.json"), [], tmp_path,
                          runner=lambda prompt, cwd: calls.append(1) or "no json here")
     failing.translate(paragraphs)
-    assert len(calls) == 6
+    assert len(calls) == 2 * TRIES_NOTHING_USABLE
     assert failing.error == "no JSON object in the reply: no json here"
 
 
