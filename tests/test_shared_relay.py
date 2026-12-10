@@ -211,10 +211,18 @@ def test_an_update_of_the_install_is_waited_for(agent):
 
 def test_the_agent_ending_the_relay_ends_the_server_as_it_would_end_it(agent):
     """An agent that ends its server with SIGTERM ends the relay so, and the relay gives the
-    server the same signal, whose handler cleans up as it would without the relay."""
+    server the same signal, whose handler cleans up as it would without the relay. Windows
+    ends a process outright, with nothing to catch, and the server ends with the relay
+    (tied.py)."""
+    import psutil
+
     agent.start()
-    agent.call("code")
+    server = psutil.Process(agent.call("code")["pid"])
     agent.process.terminate()
+    if os.name == "nt":
+        agent.process.wait(timeout=10)
+        server.wait(timeout=10)
+        return
     assert agent.process.wait(timeout=10) == 0
     assert agent.log.read_text(encoding="utf-8").splitlines()[-1] == "terminated one"
 
