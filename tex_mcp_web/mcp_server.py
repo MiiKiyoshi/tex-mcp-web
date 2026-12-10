@@ -1438,6 +1438,7 @@ def main(start_dir: Path | None = None) -> None:
             threading.Thread(target=_connect_in_background, args=(binding,), daemon=True).start()
     except ProjectSetupError as error:
         print(f"tex-mcp-web project is not ready: {error}", file=sys.stderr)
+    threading.Thread(target=binding.keep, daemon=True).start()
     mcp = create_server(binding)
     try:
         asyncio.run(mcp.run_stdio_async())

@@ -13,6 +13,8 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -96,7 +98,8 @@ async def test_the_page_is_told_of_a_newer_release_and_updates_the_install(clien
     monkeypatch.setattr(update, "news", newest)
     monkeypatch.setattr(update, "way", lambda: "checkout")
     told = await (await test_client.get("/update")).json()
-    assert told == {"version": __version__, "on_disk": __version__, "latest": "99.0.0", "ahead": None, "self_update": True}
+    assert told == {"version": __version__, "on_disk": __version__, "latest": "99.0.0", "ahead": None, "self_update": True,
+                    "restarts": False}
     server.config.update_check = False
     monkeypatch.setattr(update, "way", lambda: None)
     told = await (await test_client.get("/update")).json()
@@ -1524,6 +1527,93 @@ def test_a_server_started_for_another_config_file_is_not_shared(tmp_path):
         first.stop()
         second.stop()
 
+
+
+def test_a_bound_session_serves_the_paper_again_once_the_one_serving_it_has_gone(tmp_path, monkeypatch):
+    """Two sessions on one paper share the server one of them runs. When that one goes, as its
+    session ends or an update replaces it, the other serves the paper by itself, with no tool
+    call to bring it back. While it runs, the other only looks at its lock, and asks the
+    server nothing."""
+    from tex_mcp_web.mcp_client import ProjectBinding
+
+    (tmp_path / "paper.tex").write_text(_TINY_PAPER, encoding="utf-8", newline="")
+    port = _free_port()
+    (tmp_path / ".tex-mcp-web.yaml").write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8", newline="")
+    monkeypatch.setattr(ProjectBinding, "KEEP_EVERY", 0.2)
+    first, second = ProjectBinding(tmp_path), ProjectBinding(tmp_path)
+    try:
+        first.require_shared()
+        second.require_shared()
+        assert first._shared.thread is not None and second._shared.thread is None
+        asked = []
+        identity = second._shared._remote_identity
+        monkeypatch.setattr(second._shared, "_remote_identity", lambda: asked.append(1) or identity())
+        threading.Thread(target=second.keep, daemon=True).start()
+        time.sleep(1)
+        assert asked == []
+        first.stop()
+        deadline = time.monotonic() + 30
+        while not (second._shared.thread is not None and second._shared.ready.is_set()):
+            assert time.monotonic() < deadline, "the paper was not served again"
+            time.sleep(0.1)
+        assert second._shared._remote_identity() == str((tmp_path / ".tex-mcp-web.yaml").resolve())
+    finally:
+        first.stop()
+        second.stop()
+
+
+
+def test_a_server_stops_at_once_while_a_page_is_open(tmp_path):
+    """An open page holds its socket until one side closes it. The server closes it as it
+    stops, so that the next server, as an update starts it, serves the page at once."""
+    import aiohttp
+
+    from tex_mcp_web.mcp_client import SharedProjectServer
+
+    (tmp_path / "paper.tex").write_text(_TINY_PAPER, encoding="utf-8", newline="")
+    port = _free_port()
+    (tmp_path / ".tex-mcp-web.yaml").write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8", newline="")
+    shared = SharedProjectServer(load_config(tmp_path / ".tex-mcp-web.yaml"))
+    opened, closed = threading.Event(), threading.Event()
+
+    async def page():
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(f"http://127.0.0.1:{port}/ws") as socket:
+                opened.set()
+                async for _ in socket:
+                    pass
+        closed.set()
+
+    try:
+        shared.ensure()
+        threading.Thread(target=lambda: asyncio.run(page()), daemon=True).start()
+        assert opened.wait(10)
+        started = time.monotonic()
+        shared.stop()
+        assert time.monotonic() - started < 3
+        assert closed.wait(3)
+    finally:
+        shared.stop()
+
+def test_a_start_waits_for_the_lock_its_holder_lets_go(tmp_path):
+    """The process that holds the server's lock may be stopping, as one an update replaces: a
+    start here waits and takes the lock once it is free, rather than giving up."""
+    from tex_mcp_web.mcp_client import SharedProjectServer
+    from tex_mcp_web.shared import filelock
+
+    (tmp_path / "paper.tex").write_text(_TINY_PAPER, encoding="utf-8", newline="")
+    port = _free_port()
+    (tmp_path / ".tex-mcp-web.yaml").write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8", newline="")
+    shared = SharedProjectServer(load_config(tmp_path / ".tex-mcp-web.yaml"))
+    lock = tmp_path / ".tex-mcp-web" / "server.lock"
+    lock.parent.mkdir()
+    held = lock.open("a")
+    filelock.lock(held)
+    threading.Timer(1.0, lambda: (filelock.unlock(held), held.close())).start()
+    try:
+        assert shared.ensure() is True
+    finally:
+        shared.stop()
 
 @pytest.mark.asyncio
 async def test_binding_serves_the_viewer(bound_project, project):
@@ -2984,6 +3074,42 @@ async def test_presses_survive_a_server_restart(client) -> None:
         await second_client.close()
 
 
+
+@pytest.mark.asyncio
+async def test_a_restarted_server_keeps_the_waiter_that_still_runs(client) -> None:
+    """A server started again, as when the session that ran it ends or an update replaces
+    it, still sends presses to the waiter that had them while that waiter runs: a session
+    starting the server meanwhile does not take them, and the waiter coming back hears of no
+    takeover. A waiter that ended is forgotten, and the first session to come listens."""
+    test_client, server = client
+    server.review.POLL_TIMEOUT = 0.05
+    waiter = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        await test_client.get(f"/wait-review?listener=one&pid={waiter.pid}")
+        reborn = TexMcpWebServer(server.config)
+        reborn.review.POLL_TIMEOUT = 0.05
+        second_client = TestClient(TestServer(reborn.app))
+        await second_client.start_server()
+        try:
+            refused = await second_client.post("/wait-review/listen?listener=two&if_free=1")
+            assert await refused.json() == {"listening": False}
+            back = await second_client.get(f"/wait-review?listener=one&pid={waiter.pid}")
+            assert back.status == 204
+        finally:
+            await second_client.close()
+    finally:
+        waiter.kill()
+        waiter.wait()
+    third = TexMcpWebServer(server.config)
+    assert third.review.listener is None
+    third_client = TestClient(TestServer(third.app))
+    await third_client.start_server()
+    try:
+        taken = await third_client.post("/wait-review/listen?listener=two&if_free=1")
+        assert await taken.json() == {"listening": True}
+    finally:
+        await third_client.close()
+
 @pytest.mark.asyncio
 async def test_presses_go_to_one_listener(client) -> None:
     """Two sessions answering one press would edit the same threads, so a press goes to
@@ -3180,11 +3306,14 @@ async def test_listen(bound_project, project, monkeypatch, sink):
             line = waiter.stdout.readline()
         assert line.startswith("[review] reviewer called (press #1)")
         state_path = project / ".tex-mcp-web" / "review-state.json"
+        def counted():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            return state["calls"], state["consumed"]
         for _ in range(100):
-            if json.loads(state_path.read_text(encoding="utf-8")) == {"calls": 1, "consumed": 1}:
+            if counted() == (1, 1):
                 break
             time.sleep(0.05)
-        assert json.loads(state_path.read_text(encoding="utf-8")) == {"calls": 1, "consumed": 1}
+        assert counted() == (1, 1)
     finally:
         waiter.kill()
         waiter.wait()

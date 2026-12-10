@@ -123,6 +123,28 @@ async def test_an_update_runs_its_commands_apart_from_the_agents_connection(tmp_
     assert await update._run(sys.executable, "-c", "print('quiet')") == "quiet"
 
 
+
+async def test_an_update_holds_the_lock_the_relay_waits_for(tmp_path, monkeypatch):
+    """While an update moves the install, the relay that would start its code in a new server
+    sees it running and waits; a second update asked meanwhile is refused."""
+    from tex_mcp_web.shared import relay
+
+    monkeypatch.setattr(relay, "update_lock", lambda: tmp_path / ".update.lock")
+    seen = []
+    update = Update(TOOL, __version__, lambda: True)
+
+    async def moving(self):
+        seen.append(relay._updating())
+        with pytest.raises(UpdateError, match="Another update"):
+            await update.run()
+        return "moved"
+
+    monkeypatch.setattr(Update, "_run_update", moving)
+    assert relay._updating() is False
+    assert await update.run() == "moved"
+    assert seen == [True]
+    assert relay._updating() is False
+
 async def test_what_is_newer_is_asked_once_a_day_and_again_after_a_failure(tmp_path, monkeypatch):
     """A tool on PyPI asks it for the newest release. A tool not on PyPI fetches its clone's
     upstream and counts the commits the clone lacks; a folder that is no clone has none to

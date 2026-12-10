@@ -310,10 +310,12 @@ Edits in the Source are saved only when you press **Save** or Ctrl+S.
 
 When a newer release is out, the ⋯ menu at the top of the page shows **Update to v…** above
 the running version. Click it to install that release. Only releases are offered, never the
-commits on GitHub between them. The page's server runs inside your agent, which keeps running
-the code it started with, so a band across the page then asks you to reconnect tex-mcp in your
-agent: in Claude Code with `/mcp`, and in any agent by starting it again. The page then asks
-you to reload it.
+commits on GitHub between them. tex-mcp then starts the new version by itself between your
+agent's calls, without losing its connection to the agent, and a band across the page asks
+you to reload it. Claude Code sees the new version's tools at once; the instructions tex-mcp
+gave the agent when it connected change only when it connects again. A tex-mcp started by an
+older release keeps running the code it started with, so the band then asks you first to
+reconnect it in your agent: in Claude Code with `/mcp`, and in any agent by starting it again.
 
 An install that was not made with the steps in [INSTALL.md](../INSTALL.md) or with `pip` in a
 virtual environment cannot update itself, and the page tells you to ask your agent to update

@@ -104,5 +104,6 @@ The server loads when an agent session starts, so this session cannot use it yet
 user the one thing left to do: start the agent again with the command that continues this
 conversation (`claude --continue`, `codex resume --last`) and say "do tex init". Say nothing
 else; that step sets up the paper, opens the review page and starts listening. After an
-update there is nothing to set up: tell the user only to start the agent again, and to
-reload the review page.
+update there is nothing to set up: tell the user only that the band across the review page
+says what is left, which is reloading the page, and before that starting the agent again
+when its tex-mcp was started by an older release.

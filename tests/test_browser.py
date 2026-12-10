@@ -7370,13 +7370,15 @@ def test_the_more_menu_opens_overleaf_and_its_comments_have_their_own_tab(tmp_pa
 def test_the_more_menu_updates_the_install_and_says_what_is_left(tmp_path: Path, monkeypatch) -> None:
     """The ⋯ menu names the version that runs and offers Update only when a newer release is
     out. A click installs it, and a band stays across the page: first to reconnect the
-    agent, since the server keeps its code, and once a new version's server answers, to
-    reload the page. An install that cannot update itself says to ask the agent."""
+    agent, since the server keeps its code, or under the relay that the server starts it by
+    itself, and once a new version's server answers, to reload the page. An install that
+    cannot update itself says to ask the agent."""
     import asyncio
 
     import pymupdf
 
     from tex_mcp_web import __version__
+    from tex_mcp_web.shared import relay
     from tex_mcp_web.shared.update import Update, UpdateError
 
     (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
@@ -7464,6 +7466,13 @@ def test_the_more_menu_updates_the_install_and_says_what_is_left(tmp_path: Path,
         wait_until(lambda: said() == "Updated to v99.0.0. Reconnect tex-mcp in your agent to start using it.")
         assert ran == [True] and not shown("#update-btn") and not shown("#update-reload-btn")
         assert script('return document.querySelector("#update-alert-how").href').endswith("docs/reviewing.md#updating")
+        # A server the relay runs starts the new code by itself between the agent's calls.
+        monkeypatch.setattr(relay, "relayed", True)
+        asked_again()
+        wait_until(lambda: said() == "Updated to v99.0.0. tex-mcp starts it by itself between your agent's calls.",
+                   timeout=10)
+        assert not shown("#update-alert-how")
+        monkeypatch.setattr(relay, "relayed", False)
         # The server that answers after the agent connected again runs the new version: the
         # page, loaded from the old one, asks to be reloaded.
         monkeypatch.setattr(shared.server.update, "version", "99.0.0")

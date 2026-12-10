@@ -360,6 +360,11 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         tools = check(Path.cwd())
         print(f"tex-mcp: {len(tools)} tools ({', '.join(tools)})")
         return 0
+    from .shared import relay
+
+    if not args.child:
+        return relay.run(Path(__file__).resolve().parent)
+    relay.relayed = True
     from .mcp_server import main as mcp_main
 
     mcp_main()
@@ -418,6 +423,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mcp", help="run the MCP server (stdio); serves the viewer too")
     p.add_argument("--check", action="store_true",
                    help="build the server and list its tools instead of serving")
+    p.add_argument("--child", action="store_true",
+                   help="serve here; without it the server runs as a child that an update replaces")
     p.set_defaults(func=cmd_mcp)
 
     return parser

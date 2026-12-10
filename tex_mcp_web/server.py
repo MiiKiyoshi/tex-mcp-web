@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 
 from .comments import (
     AreaAnchor,
@@ -3732,6 +3732,9 @@ class TexMcpWebServer:
 
     async def cleanup(self) -> None:
         self.review.close()
+        # A page's socket stays open until one side closes it, and the runner's cleanup waits
+        # for it; the page connects again, to the server that starts next.
+        await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY) for ws in list(self.websockets)))
         await self._stop_overleaf_live()
         # do_compile shields the build, so the build task is cancelled directly.
         # Awaiting the cancellation lets a running compiler subprocess close its

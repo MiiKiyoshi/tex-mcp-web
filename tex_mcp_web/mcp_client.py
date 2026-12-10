@@ -100,6 +100,23 @@ class SharedProjectServer:
             # frees it when its cleanup is done.
             self._release_lock()
 
+    def vacant(self) -> bool:
+        """Whether no process serves the paper: this one does not, and no other holds the
+        server's lock, which the process serving it holds for as long as it does. Asks the
+        lock alone, so that a look leaves nothing in the server's log."""
+        if self.thread is not None and self.thread.is_alive():
+            return False
+        try:
+            with (self.watch_dir / ".tex-mcp-web" / "server.lock").open("a") as handle:
+                filelock.lock(handle, wait=False)
+                filelock.unlock(handle)
+        except BlockingIOError:
+            return False
+        except OSError:
+            # No lock to ask: a start here says what is wrong.
+            return True
+        return True
+
     def ensure(self) -> bool:
         """Serve the paper here unless a process serves it already. True when this call
         started it here."""
@@ -125,18 +142,25 @@ class SharedProjectServer:
         lock_path = self.watch_dir / ".tex-mcp-web" / "server.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = lock_path.open("a")
-        try:
-            filelock.lock(handle, wait=False)
-        except BlockingIOError:
-            handle.close()
-            for _ in range(50):
-                time.sleep(0.1)
-                identity = self._remote_identity()
-                if identity is not None:
-                    if Path(identity).resolve() != self.config_path:
-                        raise RuntimeError(f"port {self.port} serves another config: {identity}")
-                    return False
-            raise RuntimeError(f"review server lock is held but port {self.port} is not reachable")
+        # Another process holds the lock while it starts the server, which may take as long as
+        # a start here may, or while it stops serving, after which the lock is free to take.
+        deadline = time.monotonic() + self.START_TIMEOUT
+        while True:
+            try:
+                filelock.lock(handle, wait=False)
+                break
+            except BlockingIOError:
+                pass
+            identity = self._remote_identity()
+            if identity is not None:
+                handle.close()
+                if Path(identity).resolve() != self.config_path:
+                    raise RuntimeError(f"port {self.port} serves another config: {identity}")
+                return False
+            if time.monotonic() > deadline:
+                handle.close()
+                raise RuntimeError(f"review server lock is held but port {self.port} is not reachable")
+            time.sleep(0.1)
         self.lock_handle = handle
         self.ready.clear()
         self.start_error = None
@@ -181,6 +205,9 @@ class ProjectBinding:
     *on_serve* runs with the server each time this process comes to it afresh: at the first
     connection, whether it starts the server or finds it running, and whenever it starts the
     server again because the process that served the paper went away."""
+
+    # How often keep() looks whether the server of a bound project still runs, in seconds.
+    KEEP_EVERY = 5.0
 
     def __init__(self, start_dir: Path, on_serve: Callable[[SharedProjectServer], None] | None = None):
         self.start_dir = start_dir.resolve()
@@ -232,6 +259,25 @@ class ProjectBinding:
         if afresh and self.on_serve is not None:
             self.on_serve(shared)
         return shared
+
+    def keep(self) -> None:
+        """Look every KEEP_EVERY seconds, once this process is bound to a project, whether
+        the project's server still runs, and serve it here when the process that served it has
+        gone: its session ended, or an update replaced it (shared/relay.py). Runs in a thread
+        of its own and never returns; a failure is said once on stderr until it changes."""
+        said = None
+        while True:
+            time.sleep(self.KEEP_EVERY)
+            shared = self._shared
+            if shared is None or not shared.vacant():
+                continue
+            try:
+                self.connect()
+                said = None
+            except (OSError, RuntimeError) as error:
+                if str(error) != said:
+                    print(f"tex-mcp-web could not serve the paper again: {error}", file=sys.stderr)
+                    said = str(error)
 
     def require_shared(self) -> SharedProjectServer:
         shared = self.connect()

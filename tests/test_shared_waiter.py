@@ -110,3 +110,42 @@ def test_the_waiter_writes_utf8_whatever_the_system_writes_a_pipe_in(tmp_path) -
                           env={**os.environ, "PYTHONIOENCODING": "cp949"}, cwd=Path(waiter.__file__).parents[2])
     assert done.returncode == 0, done.stderr
     assert done.stdout.decode("utf-8").splitlines() == ["[gone] 대상 컴퓨터에서 연결을 거부했으므로"]
+
+
+@pytest.mark.parametrize("seconds, told", [
+    (5, ["[moved] another waiter took over"]),
+    (60, ["[gone] review server unreachable (refused); waiting for it", "[back] review server reachable again",
+          "[moved] another waiter took over"]),
+])
+def test_a_server_is_counted_gone_only_once_it_stays_unreachable(monkeypatch, seconds, told) -> None:
+    """A server that starts again, as after an update, is back within moments, and its waiter
+    says nothing of it; one that stays away is said to be gone, and back once it answers."""
+    import urllib.error
+
+    clock = [0.0]
+    delivered = []
+
+    class Answer:
+        headers = {"X-Moved": "1"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"[moved] another waiter took over"
+
+    def opened(request, timeout=None):
+        if clock[0] < seconds:
+            raise urllib.error.URLError("refused")
+        return Answer()
+
+    monkeypatch.setattr(urllib.request, "urlopen", opened)
+    monkeypatch.setattr(waiter.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(waiter.time, "sleep", lambda wait: clock.__setitem__(0, clock[0] + wait))
+    monkeypatch.setattr(waiter, "_deliver", lambda tool, line, *rest: delivered.append(line))
+    tool = Tool(name="sample-mcp-web", package="sample", server="review server", event="[sample]", **WORDS)
+    waiter.wait(tool, 8765, "one")
+    assert delivered == told
