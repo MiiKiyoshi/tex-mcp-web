@@ -18,6 +18,7 @@ from tex_mcp_web.shared import relay
 # text says broken.
 SERVER = r'''
 import json, os, signal, sys, time
+from tex_mcp_web.shared import filelock
 package, log = sys.argv[1], sys.argv[2]
 code = open(os.path.join(package, "code.py"), encoding="utf-8").read().strip()
 if sys.argv[-1] == "--check":
@@ -51,6 +52,14 @@ for line in sys.stdin:
             sys.exit(3)
         if name == "silent":
             continue
+        if name == "work":
+            # Work under way until the call done, which the relay hears of through the lock
+            # BUSY_ENV names.
+            held = open(os.environ["MCP_RELAY_BUSY"], "a")
+            filelock.lock(held)
+        if name == "done":
+            filelock.unlock(held)
+            held.close()
         answer(message, {"code": code, "pid": os.getpid(), "session": os.environ.get("MCP_RELAY_SESSION")})
 note("ended", code)
 '''
@@ -177,6 +186,38 @@ def test_a_call_running_when_the_code_changes_is_answered_by_the_server_it_went_
     assert agent.call("code")["code"] == "one"
     assert agent.answer(slow)["result"]["code"] == "one"
     agent.runs("two")
+
+
+def test_new_code_waits_for_the_work_the_server_has_under_way(agent):
+    """Work the server runs between the agent's calls, as a build or a translation, is not
+    cut: the new code starts once the server says it is done."""
+    agent.start()
+    agent.call("work")
+    agent.write("two")
+    # Long enough for the relay to have seen the new code and checked it.
+    time.sleep(2)
+    assert agent.call("code")["code"] == "one"
+    agent.call("done")
+    agent.runs("two")
+
+
+def test_a_server_holds_the_busy_lock_while_it_says_it_is_at_work(tmp_path, monkeypatch):
+    busy = tmp_path / "busy"
+    monkeypatch.setenv(relay.BUSY_ENV, str(busy))
+    monkeypatch.setattr(relay, "BUSY_EVERY", 0.05)
+    working = [False]
+    relay.hold_while(lambda: working[0])
+
+    def held(expected):
+        deadline = time.monotonic() + 3
+        while relay._held(busy) != expected:
+            assert time.monotonic() < deadline, f"held is not {expected}"
+            time.sleep(0.02)
+
+    working[0] = True
+    held(True)
+    working[0] = False
+    held(False)
 
 
 def test_a_request_the_agent_cancelled_does_not_hold_the_new_code_back(agent):

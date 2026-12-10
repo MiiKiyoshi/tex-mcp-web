@@ -3730,6 +3730,17 @@ class TexMcpWebServer:
         files += source_dependencies(self.main_file, self.watch_dir)
         return [self.main_file.parent, *(path.parent for path in files)]
 
+    def busy(self) -> bool:
+        """Whether work is under way that a restart would cut: a build, a translation job, an
+        exchange with Overleaf by git, by hand (a read, a Get or a Send) or live (an event taken
+        in, or text sent and not yet taken there). Asked on the server's loop."""
+        building = any(task is not None and not task.done()
+                       for task in (self._initial_compile, self._next_compile, self._compile_task))
+        return (building or (self.translator is not None and self.translator.busy())
+                or self._overleaf_git.locked()
+                or (self.overleaf_hand is not None and self.overleaf_hand.busy())
+                or (self.overleaf_sync is not None and self.overleaf_sync.busy()))
+
     async def cleanup(self) -> None:
         self.review.close()
         # A page's socket stays open until one side closes it, and the runner's cleanup waits

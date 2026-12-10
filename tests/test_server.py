@@ -1595,6 +1595,37 @@ def test_a_server_stops_at_once_while_a_page_is_open(tmp_path):
     finally:
         shared.stop()
 
+
+def test_the_server_says_when_it_has_work_a_restart_would_cut(tmp_path):
+    """A build, a translation job, or an exchange with Overleaf by git, by hand or live, is
+    work an update must not cut; the process serving the paper is asked it from its own
+    thread, as the relay's lock is kept (relay.hold_while)."""
+    from tex_mcp_web.mcp_client import SharedProjectServer
+
+    (tmp_path / "paper.tex").write_text(_TINY_PAPER, encoding="utf-8", newline="")
+    port = _free_port()
+    (tmp_path / ".tex-mcp-web.yaml").write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8", newline="")
+    shared = SharedProjectServer(load_config(tmp_path / ".tex-mcp-web.yaml"))
+    try:
+        assert shared.busy() is False
+        shared.ensure()
+        deadline = time.monotonic() + 30
+        while shared.busy():
+            assert time.monotonic() < deadline, "the first build did not end"
+            time.sleep(0.1)
+        server = shared.server
+        at_work = SimpleNamespace(busy=lambda: True)
+        for name, value in (("_compile_task", SimpleNamespace(done=lambda: False)),
+                            ("translator", at_work), ("overleaf_hand", at_work), ("overleaf_sync", at_work),
+                            ("_overleaf_git", SimpleNamespace(locked=lambda: True))):
+            kept = getattr(server, name)
+            setattr(server, name, value)
+            assert shared.busy() is True, name
+            setattr(server, name, kept)
+        assert shared.busy() is False
+    finally:
+        shared.stop()
+
 def test_a_start_waits_for_the_lock_its_holder_lets_go(tmp_path):
     """The process that holds the server's lock may be stopping, as one an update replaces: a
     start here waits and takes the lock once it is free, rather than giving up."""

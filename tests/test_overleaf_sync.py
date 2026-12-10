@@ -1837,3 +1837,36 @@ async def test_live_a_file_changed_here_while_overleafs_comes_is_not_written_ove
     await wait_for(lambda: any(file["path"] == "fig/plot.png" and file["status"] == "differs"
                                for file in review.server.overleaf_sync.snapshot()), timeout=15)
     assert (review.folder / "fig" / "plot.png").read_bytes() == b"\x89PNG drawn here meanwhile"
+
+
+async def test_the_live_sync_is_busy_while_it_takes_in_an_event_or_awaits_overleaf(tmp_path) -> None:
+    """What a restart of the server would cut: an event being taken in, such as the documents
+    opened or uploads got and sent when a session opens, and text sent that Overleaf has not
+    yet taken."""
+    from types import SimpleNamespace
+
+    sync = overleaf_sync.ProjectSync(tmp_path, lambda: None)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def handle(event) -> None:
+        if event[0] == "open":
+            entered.set()
+            await release.wait()
+
+    sync._handle = handle
+    await sync.start()
+    try:
+        assert sync.busy() is False
+        sync.session_opened(SimpleNamespace(), {})
+        await asyncio.wait_for(entered.wait(), 5)
+        assert sync.busy() is True
+        release.set()
+        for _ in range(100):
+            if not sync.busy():
+                break
+            await asyncio.sleep(0.01)
+        assert sync.busy() is False
+        sync.docs["d"] = SimpleNamespace(status="sending")
+        assert sync.busy() is True
+    finally:
+        await sync.stop()

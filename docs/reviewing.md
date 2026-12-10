@@ -311,8 +311,8 @@ Edits in the Source are saved only when you press **Save** or Ctrl+S.
 When a newer release is out, the ⋯ menu at the top of the page shows **Update to v…** above
 the running version. Click it to install that release. Only releases are offered, never the
 commits on GitHub between them. tex-mcp then starts the new version by itself between your
-agent's calls, without losing its connection to the agent, and a band across the page asks
-you to reload it. Claude Code sees the new version's tools at once; the instructions tex-mcp
+agent's calls, once no build, translation or exchange with Overleaf is under way, without
+losing its connection to the agent, and a band across the page asks you to reload it. Claude Code sees the new version's tools at once; the instructions tex-mcp
 gave the agent when it connected change only when it connects again. A tex-mcp started by an
 older release keeps running the code it started with, so the band then asks you first to
 reconnect it in your agent: in Claude Code with `/mcp`, and in any agent by starting it again.

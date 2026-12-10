@@ -1,6 +1,7 @@
 """Shared ownership of the review server, bound to the MCP process."""
 
 import asyncio
+import concurrent.futures
 import json
 import sys
 import threading
@@ -99,6 +100,25 @@ class SharedProjectServer:
             # The lock is tied to this thread's life: a start that was given up on still
             # frees it when its cleanup is done.
             self._release_lock()
+
+    def busy(self) -> bool:
+        """Whether the server this process runs has work under way that a restart would cut
+        (TexMcpWebServer.busy). A loop that does not answer within a few seconds is taken to be
+        at work."""
+        server, loop = self.server, self.loop
+        if server is None or loop is None or not loop.is_running():
+            return False
+
+        async def ask() -> bool:
+            return server.busy()
+
+        try:
+            return asyncio.run_coroutine_threadsafe(ask(), loop).result(timeout=5)
+        except concurrent.futures.TimeoutError:
+            return True
+        except RuntimeError:
+            # The loop closed meanwhile.
+            return False
 
     def vacant(self) -> bool:
         """Whether no process serves the paper: this one does not, and no other holds the
@@ -259,6 +279,11 @@ class ProjectBinding:
         if afresh and self.on_serve is not None:
             self.on_serve(shared)
         return shared
+
+    def busy(self) -> bool:
+        """Whether the server this process runs has work under way that a restart would cut."""
+        shared = self._shared
+        return shared is not None and shared.busy()
 
     def keep(self) -> None:
         """Look every KEEP_EVERY seconds, once this process is bound to a project, whether

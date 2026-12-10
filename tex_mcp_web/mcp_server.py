@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from . import page_token
-from .shared import listening, shared_file
+from .shared import listening, relay, shared_file
 from .tool import TOOL
 
 try:
@@ -1439,6 +1439,7 @@ def main(start_dir: Path | None = None) -> None:
     except ProjectSetupError as error:
         print(f"tex-mcp-web project is not ready: {error}", file=sys.stderr)
     threading.Thread(target=binding.keep, daemon=True).start()
+    relay.hold_while(binding.busy)
     mcp = create_server(binding)
     try:
         asyncio.run(mcp.run_stdio_async())

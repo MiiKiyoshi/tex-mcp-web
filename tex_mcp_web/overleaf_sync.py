@@ -301,6 +301,12 @@ class ProjectSync(_Records):
         self._queue: asyncio.Queue = asyncio.Queue()
         self._task: asyncio.Task | None = None
         self._poll: asyncio.Task | None = None
+        # Whether an event is being taken in: documents opened, uploads got or sent, text written.
+        self._handling = False
+
+    def busy(self) -> bool:
+        """An event is being taken in, or text sent to Overleaf is not yet taken there."""
+        return self._handling or any(doc.status == "sending" for doc in self.docs.values())
 
     # ----- What the presence and the server tell it -----
 
@@ -379,12 +385,15 @@ class ProjectSync(_Records):
     async def _run(self) -> None:
         while True:
             event = await self._queue.get()
+            self._handling = True
             try:
                 await self._handle(event)
             except asyncio.CancelledError:
                 raise
             except Exception:  # one event's trouble must not end the rest
                 logger.exception("Overleaf sync: %s failed", event[0])
+            finally:
+                self._handling = False
 
     async def _handle(self, event: tuple) -> None:
         kind = event[0]
@@ -956,6 +965,10 @@ class Uploads:
     def _agree(self, path: str, sha: str) -> None:
         records = self._records()
         records[path] = sha
+        self._store(records)
+
+    def _store(self, records: dict[str, str]) -> None:
+        """Written whole or not at all: a record cut short would forget every hash agreed on."""
         self.record_path.parent.mkdir(parents=True, exist_ok=True)
         staging = self.record_path.with_suffix(".tmp")
         staging.write_text(json.dumps(records, indent=1), encoding="utf-8")
@@ -1058,7 +1071,7 @@ class Uploads:
     def forget(self, path: str) -> None:
         records = self._records()
         if records.pop(path, None) is not None:
-            self.record_path.write_text(json.dumps(records, indent=1), encoding="utf-8")
+            self._store(records)
 
     async def add(self, path: str) -> None:
         """Upload a file only here into its folder on Overleaf, making the folders it lacks.
