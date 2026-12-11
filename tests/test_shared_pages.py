@@ -1,0 +1,163 @@
+"""A page shared with other accounts on this machine: it answers them and its owner and no one
+else, tells the page who is looking, keeps what acts as the owner on Overleaf or on the install
+to the owner, and writes each comment under its writer's account."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from aiohttp import WSMsgType
+from aiohttp.test_utils import TestClient, TestServer
+
+from tex_mcp_web.config import load_config
+from tex_mcp_web.server import TexMcpWebServer
+from tex_mcp_web.shared import accounts
+
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+
+OWNER, MATE, STRANGER = os.getuid(), 5001, 5002
+NAMES = {OWNER: "boss", MATE: "mate", STRANGER: "stranger"}
+PAPER = ("\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\nSome prose.\n"
+         "\\section{Methods}\nSome methods.\n\\end{document}\n")
+
+
+@pytest.fixture
+def who(monkeypatch):
+    """The account the next requests come from, as /proc/net would name it."""
+    now = {"uid": OWNER}
+    monkeypatch.setattr(accounts, "peer_uid", lambda peer, proc_net=None, sockname=None: now["uid"])
+    monkeypatch.setattr(accounts, "name_of", lambda uid: NAMES.get(uid, str(uid)))
+
+    def uid_of(name: str) -> int:
+        for uid, known in NAMES.items():
+            if known == name:
+                return uid
+        raise ValueError(f"no account {name} on this machine")
+
+    monkeypatch.setattr(accounts, "uid_of", uid_of)
+    return now
+
+
+def paper(tmp_path: Path, extra: str = "share: [mate]\n") -> Path:
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8", newline="")
+    config = tmp_path / ".tex-mcp-web.yaml"
+    config.write_text(f"main: paper.tex\n{extra}", encoding="utf-8", newline="")
+    return config
+
+
+async def started(config: Path):
+    server = TexMcpWebServer(load_config(config))
+    from tex_mcp_web.structure import parse_structure
+    server.structure = parse_structure(config.parent)
+    client = TestClient(TestServer(server.app))
+    await client.start_server()
+    return client, server
+
+
+@pytest.fixture
+async def shared(tmp_path: Path, who):
+    client, server = await started(paper(tmp_path))
+    try:
+        yield client, server, tmp_path
+    finally:
+        await client.close()
+
+
+COMMENT = {"anchor": {"kind": "source_range", "file": "paper.tex", "line_start": 4, "line_end": 4},
+           "text": "Say more."}
+
+
+async def test_without_share_any_account_is_answered(tmp_path: Path, who) -> None:
+    client, _ = await started(paper(tmp_path, ""))
+    try:
+        who["uid"] = STRANGER
+        assert (await client.get("/comments")).status == 200
+        assert await (await client.get("/account")).json() == {"account": None, "owner": "boss", "owner_view": True,
+                                                                 "sharing": False}
+    finally:
+        await client.close()
+
+
+async def test_a_shared_account_reads_and_comments(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    assert (await client.get("/comments")).status == 200
+    assert (await client.post("/comments", json=COMMENT)).status == 201
+    assert await (await client.get("/account")).json() == {"account": "mate", "owner": "boss", "owner_view": False,
+                                                             "sharing": True}
+
+
+@pytest.mark.parametrize("path", ["/", "/ws", "/comments", "/pdf", "/account"])
+async def test_an_account_not_shared_with_gets_403_everywhere(shared, who, path) -> None:
+    client, _, _ = shared
+    who["uid"] = STRANGER
+    response = await client.get(path)
+    assert response.status == 403 and "boss" in await response.text()
+
+
+async def test_a_teammate_saves_the_source(shared, who) -> None:
+    client, _, folder = shared
+    who["uid"] = MATE
+    opened = await (await client.get("/source", params={"path": "paper.tex"})).json()
+    response = await client.put("/source", params={"path": "paper.tex"},
+                                json={"text": opened["text"].replace("Some methods.", "Better methods."),
+                                      "revision": opened["revision"]})
+    assert response.status == 200 and "Better methods." in (folder / "paper.tex").read_text(encoding="utf-8")
+
+
+async def test_a_teammate_may_apply_and_reject_suggestions_and_press_call_agent(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    # No such comment: answered as anyone would be, not refused for being a teammate.
+    assert (await client.post("/comments/none/apply-suggestion", json={})).status != 403
+    assert (await client.post("/comments/none/reject-suggestion", json={})).status != 403
+    assert (await client.post("/review-request")).status == 200
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("post", "/overleaf/cookie"), ("delete", "/overleaf/cookie"), ("post", "/overleaf/comments"),
+    ("post", "/overleaf/changes/accept"), ("post", "/overleaf/git/push"), ("post", "/overleaf/files/send"),
+    ("post", "/overleaf/sync"), ("post", "/overleaf/connect"), ("get", "/overleaf/upstream"),
+    ("post", "/update"), ("post", "/translation/model"), ("post", "/translations/again"),
+])
+async def test_what_acts_as_the_owner_is_the_owners_alone(shared, who, method, path) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    response = await getattr(client, method)(path, json={})
+    assert response.status == 403 and "Only boss" in await response.text()
+
+
+async def test_the_page_token_is_not_asked_for_on_a_shared_page(tmp_path: Path, who, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
+    client, _ = await started(paper(tmp_path, "share: [mate]\npage_token: true\n"))
+    try:
+        who["uid"] = MATE
+        assert (await client.get("/comments")).status == 200
+    finally:
+        await client.close()
+
+
+async def test_an_account_taken_off_the_list_is_closed_and_refused(shared, who) -> None:
+    client, server, folder = shared
+    who["uid"] = MATE
+    ws = await client.ws_connect("/ws")
+    await ws.receive_json()
+    (folder / ".tex-mcp-web.yaml").write_text("main: paper.tex\nshare: []\n", encoding="utf-8", newline="")
+    await server.apply_config()
+    while (message := await ws.receive()).type not in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING):
+        pass
+    assert (await client.get("/comments")).status == 403
+    who["uid"] = OWNER
+    assert (await client.get("/comments")).status == 200
+
+
+async def test_the_owners_own_programs_still_reach_a_shared_page(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = OWNER
+    assert (await client.post("/review-request")).status == 200
+    assert (await client.get("/comments")).status == 200
+    assert (await client.get("/account")).status == 200
+

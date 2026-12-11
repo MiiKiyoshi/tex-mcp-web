@@ -86,7 +86,7 @@ from . import overleaf_git
 from . import page_token
 from . import __version__
 from . import overleaf_ot
-from .shared import shared_file
+from .shared import accounts, shared_file
 from .shared.calls import Calls
 from .shared.files_panel import FilesPanel
 from .shared.own_pages import only_its_own_pages
@@ -532,6 +532,10 @@ class TexMcpWebServer:
         # The token exists before the first request, so the tools on this machine send it then.
         if config.page_token:
             page_token.ensure_token()
+        # The accounts the page is shared with, by uid, None while it is not shared (accounts.py).
+        self.shared = config.shared_uids()
+        # The account each open page is looked at from, on a shared page.
+        self.ws_accounts: dict[web.WebSocketResponse, str | None] = {}
 
         self.last_result: CompileResult | None = None
         self.synctex_data: SyncTeXData | None = None
@@ -625,7 +629,9 @@ class TexMcpWebServer:
         the cookie a browser keeps once it opened the page's link, or the header a tool on this
         machine sends. The link sets the cookie and goes on to the same page without the token,
         so the address bar, and a bookmark made from it, hold the plain address."""
-        if not self.config.page_token:
+        if not self.config.page_token or self.shared is not None:
+            # A page shared with other accounts knows each by its connection, and a teammate
+            # holds no token of the owner's.
             return await handler(request)
         token = page_token.ensure_token().encode()
         given = request.headers.get(page_token.HEADER) or request.cookies.get(page_token.COOKIE) or ""
@@ -641,9 +647,40 @@ class TexMcpWebServer:
         raise web.HTTPForbidden(text="This review page opens from its link, which `tex-mcp-web link` prints "
                                      "in the paper's folder.")
 
+    # What acts as the owner, with the owner's Overleaf sign-in or on the owner's install, or
+    # changes what the owner's machine runs, by method and path. A teammate on a shared page is
+    # refused it; everything else, Call agent and the source included, is theirs as well.
+    OWNER_ONLY = (
+        (("POST", "PUT", "DELETE"), "/overleaf"),
+        (("GET",), "/overleaf/"),
+        (("POST",), "/update"),
+        (("POST",), "/translation/model"),
+        (("POST",), "/translations/again"),
+        (("GET", "POST"), "/share"),
+    )
+
+    @web.middleware
+    async def _owners_own(self, request: web.Request,
+                          handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
+        """Refuse a teammate what acts as the owner (OWNER_ONLY)."""
+        if not accounts.is_owner(request) and any(
+                request.method in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
+                for methods, prefix in self.OWNER_ONLY):
+            raise web.HTTPForbidden(text=f"Only {accounts.name_of(os.getuid())}, whose page this is, can do this.")
+        return await handler(request)
+
+    async def _handle_account(self, request: web.Request) -> web.Response:
+        """Who is looking: the account, or null on a page that is not shared, the owner's name,
+        whether the one looking is the owner, and whether the page is shared."""
+        return web.json_response({"account": request.get("account"), "owner": accounts.name_of(os.getuid()),
+                                  "owner_view": accounts.is_owner(request), "sharing": self.shared is not None})
+
     def _build_app(self) -> web.Application:
         app = web.Application(client_max_size=8 * 1024 * 1024,
-                              middlewares=[only_its_own_pages("tex-mcp-web"), self._only_with_its_token])
+                              middlewares=[only_its_own_pages("tex-mcp-web"),
+                                           accounts.only_shared(os.getuid(), lambda: self.shared),
+                                           self._only_with_its_token, self._owners_own])
+        app.router.add_get("/account", self._handle_account)
         app.router.add_get("/", self._handle_root)
         app.router.add_get("/static/{name:.*}", self._handle_static)
         app.router.add_get("/ws", self._handle_ws)
@@ -850,6 +887,8 @@ class TexMcpWebServer:
         if config.page_token:
             page_token.ensure_token()
         self.config = config
+        self.shared = config.shared_uids()
+        await self._close_unshared()
         self.main_file = get_main_file(config)
         if self.watcher is not None:
             self.watcher.update_patterns(config.watch, config.ignore)
@@ -899,6 +938,17 @@ class TexMcpWebServer:
 
     # ----- websocket -----
 
+    async def _close_unshared(self) -> None:
+        """Close the pages of the accounts the page is no longer shared with."""
+        if self.shared is None:
+            return
+        allowed = {*(self.config.share or []), accounts.name_of(os.getuid())}
+        for ws, account in list(self.ws_accounts.items()):
+            if account is not None and account not in allowed:
+                self.websockets.discard(ws)
+                self.ws_accounts.pop(ws, None)
+                await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"no longer shared")
+
     async def broadcast(self, msg: dict) -> None:
         if not self.websockets:
             return
@@ -933,6 +983,7 @@ class TexMcpWebServer:
         ws = web.WebSocketResponse(heartbeat=30)  # heartbeat handles ping/pong
         await ws.prepare(request)
         self.websockets.add(ws)
+        self.ws_accounts[ws] = request.get("account")
         await ws.send_json(self.page_state())
         if self.overleaf_live is not None:
             await ws.send_json({"type": "overleaf_live", **self.overleaf_live.snapshot()})
@@ -943,10 +994,12 @@ class TexMcpWebServer:
                 # The page says where its editor's cursor is, or that Settings hides it.
                 if message.type == web.WSMsgType.TEXT:
                     said = json.loads(message.data)
-                    if said.get("type") == "cursor":
+                    # The cursor shows on Overleaf as the owner's: a teammate's stays here.
+                    if said.get("type") == "cursor" and accounts.is_owner(request):
                         await self._overleaf_cursor(ws, said)
         finally:
             self.websockets.discard(ws)
+            self.ws_accounts.pop(ws, None)
             await self._overleaf_cursor(ws, None)
             # A handler cancelled as its page goes must still schedule the session's stop.
             await asyncio.shield(self._sync_overleaf_live())
