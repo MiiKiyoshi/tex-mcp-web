@@ -15,6 +15,7 @@
 // or hidden by it.
 
 import { $, h } from "../shared/dom.js";
+import { viewer } from "../shared/share.js";
 import { leafIcon, replies, OVERLEAF_COOKIE_WANTED } from "./leaf.js";
 import { suggestedItem } from "./suggested-edits.js";
 import { createListeners } from "../shared/listeners.js";
@@ -121,7 +122,8 @@ export function createOverleafThreads({
     // A thread's files: where it is in the source, and what its anchor names.
     files: (comment) => [comment.resolved_source?.file, comment.anchor?.file],
     // Which threads came from Overleaf, and so can be answered there, read with every list. The
-    // leaf tab shows once the paper names an Overleaf project or has threads from one, with the
+    // leaf tab shows once the paper names an Overleaf project or has threads from one, and never
+    // on a page shared with other accounts, which has no Overleaf, with the
     // button that syncs its threads and what stands in their way; hidden while shown, it gives
     // way to the comments tab.
     along: {
@@ -131,7 +133,7 @@ export function createOverleafThreads({
         if (linked) overleaf.apply(linked);
         applySourceLeaf();
         const leafTab = $('.tab-btn[data-tab="overleaf-comments"]');
-        leafTab.hidden = !overleaf.project() && overleaf.importedCount() === 0;
+        leafTab.hidden = viewer.sharing || (!overleaf.project() && overleaf.importedCount() === 0);
         if (leafTab.hidden && panel.tab() === "overleaf-comments") {
           if (leafTab.classList.contains("active")) showTab("comments");
           else panel.showTab("comments");

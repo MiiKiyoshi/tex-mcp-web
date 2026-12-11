@@ -107,7 +107,10 @@ class Config:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], config_path: Path | None = None) -> "Config":
-        """Create Config from dictionary."""
+        """Create Config from dictionary. A page shared with other accounts (share) has no
+        Overleaf: working together on Overleaf is done on Overleaf, so its link and switches
+        are kept in the file but not used."""
+        shared = _share(data)
         return cls(
             main=data.get("main", "main.tex"),
             dir=data.get("dir"),
@@ -120,14 +123,14 @@ class Config:
             translation_language=_translation(data).get("language"),
             translation_instructions=_translation(data).get("instructions"),
             translation_command=_translation(data).get("command"),
-            overleaf=_overleaf(data),
-            overleaf_sync=_overleaf_flag(data, "overleaf_sync"),
-            overleaf_picked=_switch(data, "overleaf_picked"),
+            overleaf=None if shared is not None else _overleaf(data),
+            overleaf_sync=shared is None and _overleaf_flag(data, "overleaf_sync"),
+            overleaf_picked=shared is None and _switch(data, "overleaf_picked"),
             overleaf_add=_patterns(data, "overleaf_add", DEFAULT_OVERLEAF_ADD),
             page_token=_switch(data, "page_token"),
             update_check=_switch(data, "update_check", True),
             agents=agents.parse(data.get("agents")),
-            share=_share(data),
+            share=shared,
             config_path=config_path,
         )
 

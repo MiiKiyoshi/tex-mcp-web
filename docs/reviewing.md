@@ -407,8 +407,13 @@ the source, apply or reject a suggestion, use the files panel, and press **Call 
 The agent is always yours. A teammate's press wakes the agent listening in your session,
 which reads the comments with each writer's account and answers each in their thread, so one
 agent keeps the context of the whole review. The line the press sends says which teammate
-pressed. What acts under your name elsewhere stays yours: sending to Overleaf and its settings,
-**Update**, and **Share**. A teammate's Settings says whose page it is instead.
+pressed. **Update** and **Share** stay yours, and a teammate's Settings says whose page it is
+instead.
+
+A shared page does nothing on Overleaf, for you as well: the leaf tab and the Overleaf part of
+Settings are gone, and Live sync stops. Work together on Overleaf in Overleaf itself. The
+project's link stays in the configuration, and Overleaf comes back once you stop sharing,
+by removing `share`.
 
 Share only with people you would let work in your account. Saving the source and building
 the paper run as you: LaTeX and latexmk can write files and run programs in the paper's folder,

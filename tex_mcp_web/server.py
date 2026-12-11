@@ -663,6 +663,9 @@ class TexMcpWebServer:
         (("GET", "POST"), "/share"),
     )
 
+    SHARED_NO_OVERLEAF = ("This page is shared with other accounts on this machine, so it does nothing on "
+                          "Overleaf: work together on Overleaf itself, or stop sharing to use it here.")
+
     @web.middleware
     async def _owners_own(self, request: web.Request,
                           handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
@@ -671,6 +674,8 @@ class TexMcpWebServer:
                 ("GET" if request.method == "HEAD" else request.method) in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
                 for methods, prefix in self.OWNER_ONLY):
             raise web.HTTPForbidden(text=f"Only {accounts.name_of(os.getuid())}, whose page this is, can do this.")
+        if self.shared is not None and request.path.startswith("/overleaf/") and request.method not in ("GET", "HEAD"):
+            return web.json_response({"error": self.SHARED_NO_OVERLEAF}, status=409)
         # What the request writes in the comments goes under its writer's account.
         token = WRITER.set(request.get("account"))
         try:
@@ -977,14 +982,13 @@ class TexMcpWebServer:
 
     # ----- websocket -----
 
-    def _teammates_overleaf(self) -> web.Response | None:
-        """A 403 for a teammate's request that would act on Overleaf, which it does as the
-        owner, with the owner's cookie and name; None for the owner and the page's own work."""
-        writer = WRITER.get()
-        if writer is None or writer == accounts.name_of(os.getuid()):
+    def _no_overleaf_here(self) -> web.Response | None:
+        """A refusal of what would act on Overleaf on a shared page, which has none
+        (SHARED_NO_OVERLEAF): a teammate would act as the owner, with the owner's cookie and
+        name. None on a page that is not shared."""
+        if self.shared is None:
             return None
-        return web.json_response({"error": f"Only {accounts.name_of(os.getuid())}, whose page this is, "
-                                           "can act on Overleaf."}, status=403)
+        return web.json_response({"error": self.SHARED_NO_OVERLEAF}, status=409)
 
     async def _close_unshared(self) -> None:
         """Close the pages the page would no longer answer: with share set, each but the owner's
@@ -1958,7 +1962,7 @@ class TexMcpWebServer:
         the commit Overleaf's branch was at and the draft the reply came from, if any: the
         agent may write another while the reply goes. Readings wait meanwhile: one begun
         before this would bring the reply in again as someone else's."""
-        if (refused := self._teammates_overleaf()) is not None:
+        if (refused := self._no_overleaf_here()) is not None:
             return refused, "", None
         cookie = overleaf.read_cookie()
         if cookie is None:
@@ -2900,7 +2904,7 @@ class TexMcpWebServer:
         project, and then here, so that what Overleaf does not take is not shown as done. A
         thread's first message is deleted with its thread, as on Overleaf. A message sent a
         moment ago is not yet known by the id Overleaf gave it, so Overleaf is read first."""
-        if (refused := self._teammates_overleaf()) is not None:
+        if (refused := self._no_overleaf_here()) is not None:
             return refused
         comment = self.comments.get(cid)
         entry = comment.thread[index] if comment is not None and 0 <= index < len(comment.thread) else None
@@ -3125,7 +3129,7 @@ class TexMcpWebServer:
         *times* gives a comment resolved here the moment it had, by its id. What Overleaf
         refuses, and every thread after it, stays as it was on both, and the refusal is
         returned. None once Overleaf has taken them all."""
-        if (refused := self._teammates_overleaf()) is not None:
+        if (refused := self._no_overleaf_here()) is not None:
             return refused
         async with self._overleaf_import:
             cookie = overleaf.read_cookie()

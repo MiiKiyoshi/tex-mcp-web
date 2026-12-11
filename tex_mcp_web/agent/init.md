@@ -55,7 +55,8 @@ its connection has been verified.
   machine that other people log in to, such as a lab server, the page token keeps them out.
 - Share: none by default. On Linux, the user can instead let chosen accounts of the machine
   open the page, comment and call the user's agent; the page then answers only the user and
-  those accounts, and the page token is not used. A teammate who saves the source can run
+  those accounts, the page token is not used, and the page does nothing on Overleaf, so a
+  paper that is an Overleaf project is shared on Overleaf instead. A teammate who saves the source can run
   programs as the user through the build, so tell the user to share only with people they
   would let work in their account. Ask it only on Linux, after the page token, as which
   accounts will work on the paper with them, typed in plain chat.

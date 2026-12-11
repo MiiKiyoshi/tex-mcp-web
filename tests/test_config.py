@@ -447,6 +447,15 @@ class TestShare:
 
     me = pwd.getpwuid(os.getuid()).pw_name
 
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+    def test_a_shared_page_has_no_overleaf(self):
+        me = pwd.getpwuid(os.getuid()).pw_name
+        link = "https://www.overleaf.com/project/0123456789abcdef01234567"
+        config = Config.from_dict({"main": "main.tex", "share": [me], "overleaf": link,
+                                   "overleaf_sync": True, "overleaf_picked": True})
+        assert (config.overleaf, config.overleaf_sync, config.overleaf_picked) == (None, False, False)
+        assert Config.from_dict({"main": "main.tex", "overleaf": link}).overleaf == link
     def test_share_lists_accounts(self):
         config = Config.from_dict({"main": "main.tex", "share": [self.me]})
         assert config.share == [self.me]

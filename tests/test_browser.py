@@ -9616,6 +9616,9 @@ def test_a_shared_page_names_each_writer_and_lets_the_owner_choose_whom_it_is_sh
         assert browser.execute_script('return document.querySelector(".share-note").textContent') == "logged in"
         browser.execute_script('document.querySelector("#share-place input[value=mate]").click()')
         wait_until(lambda: (yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}).get("share") == ["mate"])
+        # A shared page has no Overleaf, for its owner as well.
+        assert browser.execute_script(
+            'return getComputedStyle(document.querySelector("#overleaf-connect")).display') == "none"
         # mate opens the page, comments, and sees their name and the owner's page, not its Overleaf part.
         looking["uid"] = mate
         browser.navigate(base)

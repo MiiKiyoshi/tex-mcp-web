@@ -28,6 +28,7 @@ export async function loadViewer() {
     // A page whose server cannot answer yet is its owner's, as before sharing.
   }
   document.body.classList.toggle("shared-teammate", !viewer.ownerView);
+  document.body.classList.toggle("shared-page", viewer.sharing);
   return viewer;
 }
 
@@ -62,7 +63,7 @@ export async function drawShare(place) {
   const status = h("p", { class: "share-status", role: "status" });
   const list = h("div", { class: "share-people", role: "group", "aria-label": "Accounts to share this page with" });
   place.append(h("p", { class: "share-hint", text: "People on this machine who may open this page, comment and call the agent. "
-    + "The agent they call is yours." }), list, status);
+    + "The agent they call is yours. A shared page does nothing on Overleaf: work together on Overleaf itself." }), list, status);
   const response = await fetch("/share/accounts");
   if (!response.ok) {
     status.textContent = await responseError(response);
@@ -76,7 +77,10 @@ export async function drawShare(place) {
     status.textContent = answer.ok
       ? (chosen.length ? `Shared with ${chosen.join(", ")}.` : "Shared with no one but you.")
       : await responseError(answer);
-    if (answer.ok) Object.assign(viewer, { sharing: true });
+    if (answer.ok) {
+      Object.assign(viewer, { sharing: true });
+      document.body.classList.add("shared-page");
+    }
   };
   list.append(...(people.length ? people.map((person) => personRow(person, save))
     : [h("p", { class: "share-hint", text: "No other account on this machine has a home folder." })]));

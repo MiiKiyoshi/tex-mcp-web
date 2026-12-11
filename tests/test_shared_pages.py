@@ -300,9 +300,9 @@ async def test_a_teammate_does_nothing_on_overleaf_through_a_comment(shared, who
     monkeypatch.setattr(server, "_overleaf_ledger", lambda: {"t1": {"comment": made["id"]}})
     who["uid"] = MATE
     sent = await client.post(f"/comments/{made['id']}/reply", json={"text": "To all.", "overleaf": True})
-    assert sent.status == 403
-    assert (await client.post(f"/comments/{made['id']}/resolve")).status == 403
-    assert (await client.post("/comments/status", json={"ids": [made["id"]], "status": "resolved"})).status == 403
+    assert sent.status == 409
+    assert (await client.post(f"/comments/{made['id']}/resolve")).status == 409
+    assert (await client.post("/comments/status", json={"ids": [made["id"]], "status": "resolved"})).status == 409
     assert [entry["text"] for entry in server.comments.get(made["id"]).to_dict()["thread"]] == ["Say more."]
 
 
@@ -356,3 +356,12 @@ async def test_sharing_from_the_page_keeps_the_rest_of_the_configuration(shared,
     assert config.read_text(encoding="utf-8").startswith("# my paper\nmain: paper.tex  # the top file\n")
     assert (await client.post("/share", json={})).status == 400
     assert "stranger" in config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["/overleaf/connect", "/overleaf/git/push", "/overleaf/files/send", "/overleaf/sync"])
+async def test_a_shared_page_does_nothing_on_overleaf_even_for_its_owner(shared, who, path) -> None:
+    client, _, _ = shared
+    who["uid"] = OWNER
+    answer = await client.post(path, json={"link": "https://www.overleaf.com/project/0123456789abcdef01234567"})
+    assert answer.status == 409
+    assert "shared" in (await answer.json())["error"]
