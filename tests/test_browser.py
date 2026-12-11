@@ -3017,7 +3017,9 @@ def test_a_box_moved_in_the_layout_picture_arranges_the_panes_and_stays_after_a_
         browser.navigate(base)
         show_split(browser)
         open_settings(browser)
-        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 4 else False)(
+        # The translation's box comes once the page has the translation's state.
+        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 4
+                                      and "translation" in sum(now["columns"], []) else False)(
             browser.execute_script(PICTURE)))
         assert picture["columns"] == [["files"], ["preview", "translation"], ["source"], ["comments"]]
         assert picture["picture"] is True and picture["places"] is True
@@ -3210,9 +3212,9 @@ def test_the_layout_picture_is_in_settings_without_a_translation_language(tmp_pa
         assert picture["picture"] is True and picture["places"] is False
         assert browser.execute_script('return [...document.querySelectorAll("#settings-form h4")]'
                                       '.filter((h) => h.getClientRects().length).map((h) => h.textContent)') \
-            == ["Share"] * sys.platform.startswith("linux") + [
-                "Overleaf", "Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
-                "Shortcut letters on a comment's buttons", "Editor cursor position"]
+            == ["Overleaf", "Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
+                "Shortcut letters on a comment's buttons", "Editor cursor position"] \
+            + ["Share"] * sys.platform.startswith("linux")
         browser.set_window_rect(x=0, y=0, width=960, height=1000)
         wait_until(lambda: browser.execute_script(PICTURE)["picture"] is False)
         assert browser.execute_script(TRACES) == NO_TRACES
@@ -7563,8 +7565,8 @@ def test_the_more_menu_downloads_the_pdf_and_a_section_comment_keeps_its_heading
         script('document.querySelector("#more-btn").click()')
         script('document.querySelector("#settings-btn").click()')
         wait_until(lambda: script('return document.querySelector("#settings-dialog").open'))
-        assert script('return [...document.querySelectorAll("#settings-form h4")]'
-                      '.filter((h) => h.getClientRects().length).map((h) => h.textContent)')[-1] == "Editor cursor position"
+        assert script('return [...document.querySelectorAll("#settings-form h4")].filter((h) => h.getClientRects().length'
+                      ' && !h.closest("#share-place")).map((h) => h.textContent)')[-1] == "Editor cursor position"
         assert script('return document.querySelector("[data-place-choice]").getClientRects().length') == 0
         script('document.querySelector("#settings-dialog").close()')
 

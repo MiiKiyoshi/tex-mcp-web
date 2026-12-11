@@ -212,8 +212,6 @@
 <dialog id="settings-dialog">
   <form method="dialog" id="settings-form">
     <h3>Settings</h3>
-    <!-- Whom the page is shared with on this machine, or whose page it is (shared/share.js). -->
-    <div id="share-place" hidden></div>
     <h4 class="owner-only overleaf-part">Overleaf</h4>
     <section id="overleaf-connect" class="overleaf-direct owner-only overleaf-part">
       <div id="overleaf-link-row" class="overleaf-cookie">
@@ -294,6 +292,9 @@
         <button type="button" role="radio" data-place-choice="replace" aria-checked="false">In place of the Source</button>
       </div>
     </div>
+    <!-- Whom the page is shared with on this machine, or whose page it is (shared/share.js).
+         Last, so that the list of accounts, which comes later, moves nothing above it. -->
+    <div id="share-place" hidden></div>
     <p id="overleaf-status" class="overleaf-status" role="status"></p>
     <div class="dialog-actions">
       <button value="close" autofocus>Close</button>
