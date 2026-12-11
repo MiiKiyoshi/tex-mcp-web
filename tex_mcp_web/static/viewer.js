@@ -9,6 +9,7 @@ import { createCommentPanel } from "./shared/comment-panel.js";
 import { createTabStrip } from "./shared/tab-strip.js";
 import { createHelp } from "./shared/help.js";
 import { createUpdate } from "./shared/update.js";
+import { loadViewer, drawShare } from "./shared/share.js";
 import { holdZoomOnFields, holdPinchOutside } from "./shared/page-zoom.js";
 import { attachPanelGrips } from "./shared/panel-grips.js";
 import { responseError } from "./shared/comment-api.js";
@@ -239,6 +240,10 @@ const threads = createOverleafThreads({
 // The theme, the text size and the key that sends a comment, as Settings keeps them. The
 // page's own parts and the viewer's follow the theme; the PDF's pages are drawn as compiled,
 // white in every theme.
+// Who is looking, and the Share part of Settings: the owner chooses there whom the page is shared
+// with, and a teammate reads whose page it is.
+loadViewer().then(() => drawShare($("#share-place")));
+
 const settings = createSettings({
   prefix: PREFIX,
   onTheme: (theme) => {

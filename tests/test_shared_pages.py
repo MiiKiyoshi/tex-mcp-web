@@ -76,7 +76,7 @@ async def test_without_share_any_account_is_answered(tmp_path: Path, who) -> Non
         who["uid"] = STRANGER
         assert (await client.get("/comments")).status == 200
         assert await (await client.get("/account")).json() == {"account": None, "owner": "boss", "owner_view": True,
-                                                                 "sharing": False}
+                                                                 "sharing": False, "can_share": True}
     finally:
         await client.close()
 
@@ -87,7 +87,7 @@ async def test_a_shared_account_reads_and_comments(shared, who) -> None:
     assert (await client.get("/comments")).status == 200
     assert (await client.post("/comments", json=COMMENT)).status == 201
     assert await (await client.get("/account")).json() == {"account": "mate", "owner": "boss", "owner_view": False,
-                                                             "sharing": True}
+                                                             "sharing": True, "can_share": True}
 
 
 @pytest.mark.parametrize("path", ["/", "/ws", "/comments", "/pdf", "/account"])

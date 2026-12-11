@@ -24,6 +24,7 @@ import os
 import re
 import shlex
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -679,9 +680,11 @@ class TexMcpWebServer:
 
     async def _handle_account(self, request: web.Request) -> web.Response:
         """Who is looking: the account, or null on a page that is not shared, the owner's name,
-        whether the one looking is the owner, and whether the page is shared."""
+        whether the one looking is the owner, whether the page is shared, and whether it can be:
+        on Linux, from a paper with a configuration to write share into."""
         return web.json_response({"account": request.get("account"), "owner": accounts.name_of(os.getuid()),
-                                  "owner_view": accounts.is_owner(request), "sharing": self.shared is not None})
+                                  "owner_view": accounts.is_owner(request), "sharing": self.shared is not None,
+                                  "can_share": sys.platform.startswith("linux") and self.config.config_path is not None})
 
     async def _handle_share_accounts(self, request: web.Request) -> web.Response:
         """The people the owner can share the page with (accounts.people)."""
