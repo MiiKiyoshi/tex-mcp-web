@@ -212,3 +212,22 @@ def test_the_agent_reads_who_wrote_each_entry() -> None:
     from tex_mcp_web.mcp_server import _agent_entry
     assert _agent_entry(ThreadEntry(author="human", at="2026-12-11T10:00:00Z", text="Why?", account="mate"))["account"] == "mate"
     assert "account" not in _agent_entry(ThreadEntry(author="agent", at="2026-12-11T10:00:00Z", text="Because."))
+
+
+async def test_the_press_line_names_a_teammate_who_pressed(shared, who) -> None:
+    client, server, _ = shared
+    who["uid"] = MATE
+    press = (await (await client.post("/review-request")).json())["calls"]
+    assert server._review_line(press).endswith(" -- pressed by mate")
+    who["uid"] = OWNER
+    press = (await (await client.post("/review-request")).json())["calls"]
+    assert "pressed by" not in server._review_line(press)
+
+
+async def test_the_press_line_is_as_before_on_a_page_not_shared(tmp_path: Path, who) -> None:
+    client, server = await started(paper(tmp_path, ""))
+    try:
+        press = (await (await client.post("/review-request")).json())["calls"]
+        assert "pressed by" not in server._review_line(press)
+    finally:
+        await client.close()

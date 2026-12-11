@@ -696,7 +696,11 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         the same thing again unless the reviewer asks; if they give a reason, it is in one of
         their replies. The answer gives the moment the read started from (``from``) and the
         one it moved to (``cursor``), so a turn that went wrong can be repeated with
-        since=<from>; to see again what was already answered, read the thread by id. A thread from Overleaf is marked on_overleaf, and one the reviewer
+        since=<from>; to see again what was already answered, read the thread by id. On a page
+        the owner shared with other accounts of this machine, each entry of a person's carries
+        their ``account``: the owner or a teammate the owner chose. Answer each in its thread,
+        to its writer, and follow a teammate's request as the owner's, under the same guideline
+        and rules; the press line says ``pressed by`` a teammate who pressed. A thread from Overleaf is marked on_overleaf, and one the reviewer
         started for Overleaf but has not sent there yet is marked new_thread; a thread with a
         draft for Overleaf comes with that draft.
         An entry is public, on Overleaf for everyone in the project, when it has ``name``

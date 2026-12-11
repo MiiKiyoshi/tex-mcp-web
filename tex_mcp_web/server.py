@@ -565,7 +565,9 @@ class TexMcpWebServer:
         # outlives a server restart.
         self.review = Calls(self.watch_dir / ".tex-mcp-web", DEFAULT_CONFIG_NAME, lambda: self.config.agents,
                             lambda press: self._review_line(press), lambda message: self.broadcast(message),
-                            self._take_picked)
+                            self._pressed)
+        # On a shared page, the teammate who made each of the last presses, by press number.
+        self.pressers: dict[int, str] = {}
         # The ⋯ menu's Update of this install.
         self.update = Update(TOOL, __version__, lambda: self.config.update_check)
         self.websockets: set[web.WebSocketResponse] = set()
@@ -1428,6 +1430,16 @@ class TexMcpWebServer:
         if self.config.overleaf_picked:
             overleaf.pick(self.watch_dir, press.get("picked"))
 
+    def _pressed(self, body: dict[str, Any]) -> None:
+        """Take up a press: what was picked on Overleaf, and on a shared page who pressed, when
+        it was not the owner, for the line the agent wakes to."""
+        writer = WRITER.get()
+        if writer is not None and writer != accounts.name_of(os.getuid()):
+            self.pressers[self.review.calls + 1] = writer
+            for old in sorted(self.pressers)[:-50]:
+                del self.pressers[old]
+        self._take_picked(body)
+
     def _review_line(self, press: int | None = None) -> str:
         # The line counts what a wake-up is for: the open threads read_comments(new=True)
         # gives, with words for the agent it has neither answered nor carried before. A
@@ -1440,9 +1452,11 @@ class TexMcpWebServer:
         waiting = sum(bool(comment.waiting(None, True) if comment.id in chosen
                            else comment.waiting(edge, comment.id in brought, not self.config.overleaf_picked))
                       for comment in self.comments.list(status="open"))
-        return (f"[review] reviewer called (press #{self.review.calls if press is None else press}): "
+        number = self.review.calls if press is None else press
+        return (f"[review] reviewer called (press #{number}): "
                 + (f"{waiting} new comments" if waiting else "no new comments")
-                + " -- read them with read_comments(new=True)")
+                + " -- read them with read_comments(new=True)"
+                + (f" -- pressed by {self.pressers[number]}" if number in self.pressers else ""))
 
     async def _overleaf_status(self) -> dict[str, Any]:
         """The paper's Overleaf project and where the reviewer's cookie comes from; never
