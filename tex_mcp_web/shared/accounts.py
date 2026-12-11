@@ -15,6 +15,7 @@ the others. A copy is never edited by hand.
 from __future__ import annotations
 
 import ipaddress
+import os
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -78,10 +79,21 @@ def uid_of(name: str) -> int:
         raise ValueError(f"no account {name} on this machine") from None
 
 
-def name_of(uid: int) -> str:
-    """The name of the account *uid*, or the number when it has none."""
-    import pwd
+def owner() -> int:
+    """The uid of the page's owner, the account the server runs as; -1 where there are no
+    uids (Windows), where a page is never shared."""
+    return os.getuid() if hasattr(os, "getuid") else -1
 
+
+def name_of(uid: int) -> str:
+    """The name of the account *uid*, or the number when it has none. Where there are no
+    uids, the owner's login name."""
+    try:
+        import pwd
+    except ImportError:
+        import getpass
+
+        return getpass.getuser()
     try:
         return pwd.getpwuid(uid).pw_name
     except KeyError:

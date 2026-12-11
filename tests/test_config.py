@@ -456,6 +456,7 @@ class TestShare:
                                    "overleaf_sync": True, "overleaf_picked": True})
         assert (config.overleaf, config.overleaf_sync, config.overleaf_picked) == (None, False, False)
         assert Config.from_dict({"main": "main.tex", "overleaf": link}).overleaf == link
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
     def test_share_lists_accounts(self):
         config = Config.from_dict({"main": "main.tex", "share": [self.me]})
         assert config.share == [self.me]
@@ -467,10 +468,12 @@ class TestShare:
         assert config.share is None and config.shared_uids() is None
         assert "share" not in config.to_dict()
 
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
     def test_an_empty_share_is_kept(self):
         config = Config.from_dict({"main": "main.tex", "share": []})
         assert config.shared_uids() == frozenset() and config.to_dict()["share"] == []
 
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
     def test_share_rejects_an_unknown_account(self):
         with pytest.raises(ValueError, match="no-such-account-here"):
             Config.from_dict({"main": "main.tex", "share": ["no-such-account-here"]})

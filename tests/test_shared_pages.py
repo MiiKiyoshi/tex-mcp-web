@@ -19,7 +19,7 @@ from tex_mcp_web.shared import accounts
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
 
-OWNER, MATE, STRANGER = os.getuid(), 5001, 5002
+OWNER, MATE, STRANGER = getattr(os, "getuid", lambda: 0)(), 5001, 5002
 NAMES = {OWNER: "boss", MATE: "mate", STRANGER: "stranger"}
 PAPER = ("\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\nSome prose.\n"
          "\\section{Methods}\nSome methods.\n\\end{document}\n")
@@ -211,8 +211,8 @@ async def test_a_teammate_cannot_change_an_entry_that_is_on_overleaf(shared, who
 def test_the_agent_reads_who_wrote_each_entry() -> None:
     from tex_mcp_web.comments import ThreadEntry
     from tex_mcp_web.mcp_server import _agent_entry
-    assert _agent_entry(ThreadEntry(author="human", at="2026-12-11T10:00:00Z", text="Why?", account="mate"))["account"] == "mate"
-    assert "account" not in _agent_entry(ThreadEntry(author="agent", at="2026-12-11T10:00:00Z", text="Because."))
+    assert _agent_entry(ThreadEntry(author="human", at="2026-12-11T10:00:00+00:00", text="Why?", account="mate"))["account"] == "mate"
+    assert "account" not in _agent_entry(ThreadEntry(author="agent", at="2026-12-11T10:00:00+00:00", text="Because."))
 
 
 async def test_the_press_line_names_a_teammate_who_pressed(shared, who) -> None:
@@ -365,3 +365,18 @@ async def test_a_shared_page_does_nothing_on_overleaf_even_for_its_owner(shared,
     answer = await client.post(path, json={"link": "https://www.overleaf.com/project/0123456789abcdef01234567"})
     assert answer.status == 409
     assert "shared" in (await answer.json())["error"]
+
+
+async def test_a_machine_without_uids_still_serves_the_page(tmp_path: Path, monkeypatch) -> None:
+    import getpass
+
+    # As on Windows: no os.getuid and no pwd.
+    monkeypatch.delattr(os, "getuid")
+    monkeypatch.setitem(sys.modules, "pwd", None)
+    client, _ = await started(paper(tmp_path, ""))
+    try:
+        assert (await client.get("/comments")).status == 200
+        told = await (await client.get("/account")).json()
+        assert (told["owner"], told["owner_view"], told["sharing"]) == (getpass.getuser(), True, False)
+    finally:
+        await client.close()

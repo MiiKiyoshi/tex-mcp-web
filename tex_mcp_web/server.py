@@ -673,7 +673,7 @@ class TexMcpWebServer:
         if not accounts.is_owner(request) and any(
                 ("GET" if request.method == "HEAD" else request.method) in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
                 for methods, prefix in self.OWNER_ONLY):
-            raise web.HTTPForbidden(text=f"Only {accounts.name_of(os.getuid())}, whose page this is, can do this.")
+            raise web.HTTPForbidden(text=f"Only {accounts.name_of(accounts.owner())}, whose page this is, can do this.")
         if self.shared is not None and request.path.startswith("/overleaf/") and request.method not in ("GET", "HEAD"):
             return web.json_response({"error": self.SHARED_NO_OVERLEAF}, status=409)
         # What the request writes in the comments goes under its writer's account.
@@ -687,13 +687,13 @@ class TexMcpWebServer:
         """Who is looking: the account, or null on a page that is not shared, the owner's name,
         whether the one looking is the owner, whether the page is shared, and whether it can be:
         on Linux, from a paper with a configuration to write share into."""
-        return web.json_response({"account": request.get("account"), "owner": accounts.name_of(os.getuid()),
+        return web.json_response({"account": request.get("account"), "owner": accounts.name_of(accounts.owner()),
                                   "owner_view": accounts.is_owner(request), "sharing": self.shared is not None,
                                   "can_share": sys.platform.startswith("linux") and self.config.config_path is not None})
 
     async def _handle_share_accounts(self, request: web.Request) -> web.Response:
         """The people the owner can share the page with (accounts.people)."""
-        return web.json_response(await asyncio.to_thread(accounts.people, os.getuid(), self.shared))
+        return web.json_response(await asyncio.to_thread(accounts.people, accounts.owner(), self.shared))
 
     async def _handle_share(self, request: web.Request) -> web.Response:
         """Share the page with the accounts named, written into the configuration as share,
@@ -720,7 +720,7 @@ class TexMcpWebServer:
     def _build_app(self) -> web.Application:
         app = web.Application(client_max_size=8 * 1024 * 1024,
                               middlewares=[only_its_own_pages("tex-mcp-web"),
-                                           accounts.only_shared(os.getuid(), lambda: self.shared),
+                                           accounts.only_shared(accounts.owner(), lambda: self.shared),
                                            self._only_with_its_token, self._owners_own])
         app.router.add_get("/account", self._handle_account)
         app.router.add_get("/share/accounts", self._handle_share_accounts)
@@ -994,7 +994,7 @@ class TexMcpWebServer:
         """Close the pages the page would no longer answer: with share set, each but the owner's
         and those of the accounts listed, including pages opened before it was set, whose
         account is not known; with share gone under a page token, each teammate's."""
-        owner = accounts.name_of(os.getuid())
+        owner = accounts.name_of(accounts.owner())
         allowed = {*(self.config.share or []), owner}
         for ws, account in list(self.ws_accounts.items()):
             if (account not in allowed if self.shared is not None
@@ -1480,7 +1480,7 @@ class TexMcpWebServer:
         """Take up a press: what was picked on Overleaf, and on a shared page who pressed, when
         it was not the owner, for the line the agent wakes to."""
         writer = WRITER.get()
-        if writer is not None and writer != accounts.name_of(os.getuid()):
+        if writer is not None and writer != accounts.name_of(accounts.owner()):
             self.pressers[self.review.calls + 1] = writer
             for old in sorted(self.pressers)[:-50]:
                 del self.pressers[old]

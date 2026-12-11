@@ -9583,6 +9583,7 @@ def test_an_answer_that_comes_after_the_panel_was_reset_changes_nothing_it_shows
         shared.stop()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
 def test_a_shared_page_names_each_writer_and_lets_the_owner_choose_whom_it_is_shared_with(tmp_path: Path, monkeypatch) -> None:
     import os
     import types
