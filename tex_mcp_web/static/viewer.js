@@ -242,7 +242,7 @@ const threads = createOverleafThreads({
 // white in every theme.
 // Who is looking, and the Share part of Settings: the owner chooses there whom the page is shared
 // with, and a teammate reads whose page it is.
-loadViewer().then(() => drawShare($("#share-place")));
+loadViewer().then(() => drawShare($("#share-place"), "A shared page does nothing on Overleaf: work together on Overleaf itself."));
 
 const settings = createSettings({
   prefix: PREFIX,

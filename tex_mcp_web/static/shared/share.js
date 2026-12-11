@@ -51,8 +51,9 @@ function personRow(person, onChange) {
 }
 
 // The Share part of Settings, drawn into *place*: for the owner, one box per account to share
-// the page with, saved as each is ticked; for a teammate, whose page it is.
-export async function drawShare(place) {
+// the page with, saved as each is ticked, under what sharing means and the page's own *note*;
+// for a teammate, whose page it is.
+export async function drawShare(place, note = "") {
   if (viewer.ownerView && !viewer.canShare) return;
   place.replaceChildren(h("h4", { text: "Share" }));
   place.hidden = false;
@@ -63,7 +64,7 @@ export async function drawShare(place) {
   const status = h("p", { class: "share-status", role: "status" });
   const list = h("div", { class: "share-people", role: "group", "aria-label": "Accounts to share this page with" });
   place.append(h("p", { class: "share-hint", text: "People on this machine who may open this page, comment and call the agent. "
-    + "The agent they call is yours. A shared page does nothing on Overleaf: work together on Overleaf itself." }), list, status);
+    + `The agent they call is yours.${note ? ` ${note}` : ""}` }), list, status);
   const response = await fetch("/share/accounts");
   if (!response.ok) {
     status.textContent = await responseError(response);
