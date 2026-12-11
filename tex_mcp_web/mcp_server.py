@@ -651,9 +651,16 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
     # would wrap the answer in {"result": ...} and the hook reads the answer as written.
     @mcp.tool(structured_output=False)
     async def guide() -> str:
-        """Paths of the files to read in full before editing the paper: the paper's guideline and
-        the guidelines it extends, base first, when guideline is set, and the terms its reference
-        papers use, when references is set."""
+        """Paths of the files to read in full before editing the paper, in reading order.
+
+        Call it before the first edit, then read every path with your own file tools: it
+        returns paths, not contents, as {"read": [...]}. When .tex-mcp-web.yaml sets
+        guideline, the list starts with the guidelines that one extends, base first, and ends
+        with it. When it sets references, the list also holds .tex-mcp-web/terms.md, the terms
+        the reference papers use, which this call brings up to date with the papers. Without
+        references that file is removed. With neither set, the list is empty. A missing
+        guideline file returns an error naming it. To set up the project or see which
+        guidelines exist, use setup_info."""
         from .config import get_guideline_files
         from .terms import refresh
 
