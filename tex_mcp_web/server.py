@@ -35,6 +35,7 @@ import yaml
 from aiohttp import WSCloseCode, web
 
 from .comments import (
+    WRITER,
     AreaAnchor,
     Comment,
     CommentStore,
@@ -667,7 +668,12 @@ class TexMcpWebServer:
                 request.method in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
                 for methods, prefix in self.OWNER_ONLY):
             raise web.HTTPForbidden(text=f"Only {accounts.name_of(os.getuid())}, whose page this is, can do this.")
-        return await handler(request)
+        # What the request writes in the comments goes under its writer's account.
+        token = WRITER.set(request.get("account"))
+        try:
+            return await handler(request)
+        finally:
+            WRITER.reset(token)
 
     async def _handle_account(self, request: web.Request) -> web.Response:
         """Who is looking: the account, or null on a page that is not shared, the owner's name,
@@ -2772,6 +2778,9 @@ class TexMcpWebServer:
         except (KeyError, TypeError, ValueError):
             return web.json_response({"error": "index and text are required"}, status=400)
         comment = self.comments.get(cid)
+        refused = self._not_theirs(request, comment, index)
+        if refused is not None:
+            return refused
         if comment is not None and 0 <= index < len(comment.thread) and text.strip() and (
                 comment.thread[index].name is not None or comment.thread[index].overleaf is not None):
             return await self._change_own_on_overleaf(cid, index, text.strip())
@@ -2782,6 +2791,16 @@ class TexMcpWebServer:
             )
         except (IndexError, ValueError) as error:
             return web.json_response({"error": str(error)}, status=400)
+
+    def _not_theirs(self, request: web.Request, comment: Comment | None, index: int) -> web.Response | None:
+        """On a shared page, a 403 for a teammate changing an entry that is not theirs: one
+        another account wrote, or one on Overleaf, which goes there under the owner's name."""
+        if self.shared is None or accounts.is_owner(request) or comment is None or not 0 <= index < len(comment.thread):
+            return None
+        entry = comment.thread[index]
+        if entry.name is not None or entry.overleaf is not None or entry.account != request.get("account"):
+            return web.json_response({"error": "you can only change your own messages"}, status=403)
+        return None
 
     async def _handle_delete_comment_entry(self, request: web.Request) -> web.Response:
         """Delete a message the reviewer wrote: one on Overleaf there and then here, and one
@@ -2799,6 +2818,9 @@ class TexMcpWebServer:
         entry = comment.thread[index] if comment is not None and 0 <= index < len(comment.thread) else None
         if entry is None:
             return web.json_response({"error": f"no such entry in {cid}"}, status=404)
+        refused = self._not_theirs(request, comment, index)
+        if refused is not None:
+            return refused
         if entry.name is not None or entry.overleaf is not None:
             return await self._change_own_on_overleaf(cid, index, None)
         if entry.author != "human" or entry.applied or entry.rejected:

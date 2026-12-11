@@ -161,3 +161,54 @@ async def test_the_owners_own_programs_still_reach_a_shared_page(shared, who) ->
     assert (await client.get("/comments")).status == 200
     assert (await client.get("/account")).status == 200
 
+
+def writers(comment: dict) -> list:
+    return [entry.get("account") for entry in comment["thread"]]
+
+
+async def test_a_comment_and_its_replies_name_their_writers(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    made = await (await client.post("/comments", json=COMMENT)).json()
+    who["uid"] = OWNER
+    replied = await (await client.post(f"/comments/{made['id']}/reply", json={"text": "Agreed."})).json()
+    assert writers(replied) == ["mate", "boss"]
+
+
+async def test_entries_carry_no_account_on_a_page_not_shared(tmp_path: Path, who) -> None:
+    client, _ = await started(paper(tmp_path, ""))
+    try:
+        made = await (await client.post("/comments", json=COMMENT)).json()
+        assert "account" not in made["thread"][0]
+    finally:
+        await client.close()
+
+
+async def test_only_its_writer_rewrites_or_deletes_an_entry(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = OWNER
+    made = await (await client.post("/comments", json=COMMENT)).json()
+    await client.post(f"/comments/{made['id']}/reply", json={"text": "One more thing."})
+    who["uid"] = MATE
+    assert (await client.post(f"/comments/{made['id']}/edit", json={"index": 1, "text": "Changed."})).status == 403
+    assert (await client.post(f"/comments/{made['id']}/delete-entry", json={"index": 1})).status == 403
+    mine = await (await client.post(f"/comments/{made['id']}/reply", json={"text": "Mine."})).json()
+    assert (await client.post(f"/comments/{made['id']}/edit", json={"index": 2, "text": "Mine, better."})).status == 200
+    assert writers(mine) == ["boss", "boss", "mate"]
+
+
+async def test_a_teammate_cannot_change_an_entry_that_is_on_overleaf(shared, who) -> None:
+    client, server, _ = shared
+    who["uid"] = OWNER
+    made = await (await client.post("/comments", json=COMMENT)).json()
+    server.comments.reply(made["id"], "From a co-author.", "human", name="Kim")
+    who["uid"] = MATE
+    assert (await client.post(f"/comments/{made['id']}/edit", json={"index": 1, "text": "x"})).status == 403
+    assert (await client.post(f"/comments/{made['id']}/delete-entry", json={"index": 1})).status == 403
+
+
+def test_the_agent_reads_who_wrote_each_entry() -> None:
+    from tex_mcp_web.comments import ThreadEntry
+    from tex_mcp_web.mcp_server import _agent_entry
+    assert _agent_entry(ThreadEntry(author="human", at="2026-12-11T10:00:00Z", text="Why?", account="mate"))["account"] == "mate"
+    assert "account" not in _agent_entry(ThreadEntry(author="agent", at="2026-12-11T10:00:00Z", text="Because."))

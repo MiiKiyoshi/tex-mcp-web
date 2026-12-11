@@ -29,6 +29,8 @@ quote is found again in the new PDF and its rectangles are regenerated.
 
 from __future__ import annotations
 
+import contextvars
+
 import unicodedata
 import contextlib
 import difflib
@@ -442,6 +444,12 @@ def swap_fragments(text: str, edits: list[tuple[str, str]]) -> str:
     return updated
 
 
+# The account of the person a request to a shared page comes from, set by the server for the
+# request (shared/accounts.py), and None on a page that is not shared and outside a request.
+WRITER: contextvars.ContextVar[str | None] = contextvars.ContextVar("writer", default=None)
+_UNSET: Any = object()
+
+
 @dataclass
 class ThreadEntry:
     author: Author
@@ -468,6 +476,13 @@ class ThreadEntry:
     # On a reply of the agent's: the stamp of the last entry it had been handed when it
     # wrote. The reply answers the thread up to there.
     read_until: str | None = None
+    # On a page shared with other accounts of this machine: the account of the person who
+    # wrote it here. Set from WRITER when the entry is made, on the reviewer's word only.
+    account: str | None = _UNSET
+
+    def __post_init__(self) -> None:
+        if self.account is _UNSET:
+            self.account = WRITER.get() if self.author == "human" and self.name is None else None
 
     @property
     def asks_agent(self) -> bool:
@@ -494,6 +509,8 @@ class ThreadEntry:
             d["rejected"] = True
         if self.read_until is not None:
             d["read_until"] = self.read_until
+        if self.account is not None:
+            d["account"] = self.account
         return d
 
     @classmethod
@@ -511,6 +528,7 @@ class ThreadEntry:
             applied="applied" in d,
             rejected="rejected" in d,
             read_until=str(d["read_until"]) if "read_until" in d else None,
+            account=str(d["account"]) if "account" in d else None,
         )
 
 
