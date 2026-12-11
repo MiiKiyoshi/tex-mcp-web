@@ -105,13 +105,27 @@ def test_tex_mcp_tools_wait_for_the_listed_files_and_wait_again_after_a_compacti
     run("file-read", read("s1", terms))
     for tool in TOOLS:
         assert run("before-tool", call("s1", root, tool)) is None
-    # guide() called again in the same context lists the file again. Reading it again finds it
-    # unchanged, which counts for a whole Read and not for a part.
+    # guide() called again in the same context lists the file again, and a file this context
+    # read whole stays read while it is as it was.
+    run("guide-read", guided("s1", root, [terms]))
+    assert run("before-tool", call("s1", root)) is None
+    # A file changed since it was read waits to be read again.
+    terms.write_text(terms.read_text(encoding="utf-8") + "- transit depth (2)\n", encoding="utf-8", newline="")
     run("guide-read", guided("s1", root, [terms]))
     assert str(terms) in reason(run("before-tool", call("s1", root)))
-    run("file-read", unchanged("s1", terms, offset=2, limit=2))
-    assert str(terms) in reason(run("before-tool", call("s1", root)))
-    run("file-read", unchanged("s1", terms))
+    run("file-read", read("s1", terms))
+    assert run("before-tool", call("s1", root)) is None
+    # A file read before guide() listed it is read again, and Claude Code answers that Read
+    # without the contents, as the file is unchanged since it returned them. That counts for a
+    # whole Read and not for a part.
+    notes = root / "notes.md"
+    notes.write_text("# Notes\n\n- one\n- two\n", encoding="utf-8", newline="")
+    run("guide-read", guided("s1", root, [terms, notes]))
+    refused = reason(run("before-tool", call("s1", root)))
+    assert str(notes) in refused and str(terms) not in refused
+    run("file-read", unchanged("s1", notes, offset=2, limit=2))
+    assert str(notes) in reason(run("before-tool", call("s1", root)))
+    run("file-read", unchanged("s1", notes))
     assert run("before-tool", call("s1", root)) is None
     # A subagent starts without what its parent read.
     assert "guide() has not succeeded" in reason(run("before-tool", call("s1", root, agent="a1")))
@@ -170,6 +184,26 @@ def test_editing_paper_sources_directly_waits_for_the_terms_and_guidelines(tmp_p
     assert reason(run("before-edit", edit("s1", root, source, agent="a1"))) is not None
     run("session-start", {"session_id": "s1", "cwd": str(root), "source": "compact"})
     assert reason(run("before-edit", edit("s1", root, source))) is not None
+
+
+def test_an_edit_after_guide_does_not_ask_again_for_what_the_context_read(tmp_path: Path, run) -> None:
+    """The files guide() listed and the context read whole count for its first edit of a source
+    too, while they are as they were, and one changed since is read again."""
+    root, terms = paper(tmp_path / "paper")
+    guide = tmp_path / "config" / "tex-mcp-web" / "guidelines" / "mine" / "GUIDELINE.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# How to write\n\n- one idea per sentence\n", encoding="utf-8")
+    (root / ".tex-mcp-web.yaml").write_text("main: main.tex\nreferences: refs\nguideline: mine\n", encoding="utf-8")
+    source = root / "main.tex"
+    source.write_text("x\n", encoding="utf-8")
+    run("guide-read", guided("s1", root, [terms, guide]))
+    run("file-read", read("s1", terms))
+    run("file-read", read("s1", guide))
+    guide.write_text("# How to write\n\n- one idea per sentence\n- plain verbs\n", encoding="utf-8")
+    refused = reason(run("before-edit", edit("s1", root, source)))
+    assert str(guide) in refused and str(terms) not in refused
+    run("file-read", read("s1", guide))
+    assert run("before-edit", edit("s1", root, source)) is None
 
 
 def test_a_config_kept_outside_the_paper_folder_covers_its_sources(tmp_path: Path, run) -> None:
