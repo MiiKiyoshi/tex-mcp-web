@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tex_mcp_web.config import load_config
 from tex_mcp_web.mcp_client import SharedProjectServer
@@ -3016,7 +3017,9 @@ def test_a_box_moved_in_the_layout_picture_arranges_the_panes_and_stays_after_a_
         browser.navigate(base)
         show_split(browser)
         open_settings(browser)
-        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 4 else False)(
+        # The translation's box comes once the page has the translation's state.
+        picture = wait_until(lambda: (lambda now: now if len(now["columns"]) == 4
+                                      and "translation" in sum(now["columns"], []) else False)(
             browser.execute_script(PICTURE)))
         assert picture["columns"] == [["files"], ["preview", "translation"], ["source"], ["comments"]]
         assert picture["picture"] is True and picture["places"] is True
@@ -3210,7 +3213,8 @@ def test_the_layout_picture_is_in_settings_without_a_translation_language(tmp_pa
         assert browser.execute_script('return [...document.querySelectorAll("#settings-form h4")]'
                                       '.filter((h) => h.getClientRects().length).map((h) => h.textContent)') \
             == ["Overleaf", "Layout", "Theme", "Text size of the top bar, panels and dialogs", "Send a comment with",
-                "Shortcut letters on a comment's buttons", "Editor cursor position"]
+                "Shortcut letters on a comment's buttons", "Editor cursor position"] \
+            + ["Share"] * sys.platform.startswith("linux")
         browser.set_window_rect(x=0, y=0, width=960, height=1000)
         wait_until(lambda: browser.execute_script(PICTURE)["picture"] is False)
         assert browser.execute_script(TRACES) == NO_TRACES
@@ -7561,8 +7565,8 @@ def test_the_more_menu_downloads_the_pdf_and_a_section_comment_keeps_its_heading
         script('document.querySelector("#more-btn").click()')
         script('document.querySelector("#settings-btn").click()')
         wait_until(lambda: script('return document.querySelector("#settings-dialog").open'))
-        assert script('return [...document.querySelectorAll("#settings-form h4")]'
-                      '.filter((h) => h.getClientRects().length).map((h) => h.textContent)')[-1] == "Editor cursor position"
+        assert script('return [...document.querySelectorAll("#settings-form h4")].filter((h) => h.getClientRects().length'
+                      ' && !h.closest("#share-place")).map((h) => h.textContent)')[-1] == "Editor cursor position"
         assert script('return document.querySelector("[data-place-choice]").getClientRects().length') == 0
         script('document.querySelector("#settings-dialog").close()')
 
@@ -9575,6 +9579,73 @@ def test_an_answer_that_comes_after_the_panel_was_reset_changes_nothing_it_shows
         assert [entry["text"] for entry in next(c for c in comments if c["id"] == asked)["thread"]] == \
             ["Is the bound tight?", "Tighter, please."]
         assert any(c["thread"][0]["text"] == "Cut §2." for c in comments)
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+def test_a_shared_page_names_each_writer_and_lets_the_owner_choose_whom_it_is_shared_with(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import types
+
+    from tex_mcp_web.shared import accounts
+
+    owner, mate = os.getuid(), 5001
+    names = {owner: "boss", mate: "mate"}
+    looking = {"uid": owner}
+    monkeypatch.setattr(accounts, "peer_uid", lambda peer, proc_net=None, sockname=None: looking["uid"])
+    monkeypatch.setattr(accounts, "name_of", lambda uid: names.get(uid, str(uid)))
+    monkeypatch.setattr(accounts, "uid_of", lambda name: {v: k for k, v in names.items()}[name])
+    monkeypatch.setattr(accounts, "people", lambda me, shared, proc=None: [
+        {"name": "mate", "online": True, "tools": False, "shared": shared is not None and mate in shared}])
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\nshare: []\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        post_json(f"{base}/comments", {"anchor": {"kind": "paper"}, "text": "From the owner."})
+        browser = chrome.launch()
+        browser.navigate(base)
+        # The owner ticks mate in Settings, Share, which shares the page with them at once.
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#share-place input[value=mate]") !== null'))
+        assert browser.execute_script('return document.querySelector(".share-note").textContent') == "logged in"
+        browser.execute_script('document.querySelector("#share-place input[value=mate]").click()')
+        wait_until(lambda: (yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}).get("share") == ["mate"])
+        # A shared page has no Overleaf, for its owner as well.
+        assert browser.execute_script(
+            'return getComputedStyle(document.querySelector("#overleaf-connect")).display') == "none"
+        # mate opens the page, comments, and sees their name and the owner's page, not its Overleaf part.
+        looking["uid"] = mate
+        browser.navigate(base)
+        wait_until(lambda: browser.execute_script('return document.body.classList.contains("shared-teammate")'))
+        post_json(f"{base}/comments", {"anchor": {"kind": "paper"}, "text": "From mate."})
+        show_view(browser, "open")
+        wait_until(lambda: browser.execute_script('return document.querySelectorAll("[data-comment-id]").length === 2'))
+        assert browser.execute_script('return document.querySelector(".share-whose").textContent') \
+            == "This is boss's page, shared with you (mate)."
+        assert browser.execute_script(
+            'return getComputedStyle(document.querySelector("#overleaf-connect")).display') == "none"
+        said = browser.execute_script('''return [...document.querySelectorAll("[data-comment-id]")].map((card) =>
+          card.textContent)''')
+        assert any("mate" in text and "From mate." in text for text in said)
+        assert any("boss" in text and "From the owner." in text for text in said), said
+        # from:me finds what mate wrote, and from:boss what the owner wrote, in the page's own
+        # modules, which know who is looking.
+        found = browser.execute_script('''const [comments] = arguments;
+          const page = document.querySelector("script[type=module]").src;
+          return import(new URL("shared/comment-search.js", page)).then(({ parseSearch, meetsSearch }) =>
+            ["from:me", "from:boss"].map((query) => comments.filter((comment) => meetsSearch(comment, parseSearch(query, 2026), {
+              me: () => "", words: () => [], files: () => [], said: (each) => each.thread }))
+              .map((comment) => comment.thread[0].text)));''', script_args=[get_json(f"{base}/comments")["comments"]])
+        assert found == [["From mate."], ["From the owner."]]
     finally:
         if browser is not None:
             browser.quit()

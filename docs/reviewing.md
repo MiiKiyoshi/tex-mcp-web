@@ -390,6 +390,39 @@ is told your choice with the press, to pass on to the work it starts.
 Such an agent waits with a command that ends after one press, for a client whose shell runs
 a command to its end, and starts it again after it has answered.
 
+## Working with others on this machine
+
+On a Linux server that several people log in to, you can let chosen accounts open your review
+page. In Settings, **Share** lists the accounts on the machine that have a home folder, marks
+those logged in now and those that run labdeck or a review tool, and shares the page with each
+account you tick. The choice is saved in `share` in the paper's configuration and applies at
+once. Once `share` is set, the page answers only you and those accounts, and refuses any other
+account even when it knows the port. Untick an account and its open page is closed.
+
+The page knows each person by their account on the machine, so nobody signs in. Each comment
+and reply names the account that wrote it, `from:me` finds your own, and only the writer of a
+message can edit or delete it. A teammate can read the paper, comment, reply, edit and save
+the source, apply or reject a suggestion, use the files panel, and press **Call agent**.
+
+The agent is always yours. A teammate's press wakes the agent listening in your session,
+which reads the comments with each writer's account and answers each in their thread, so one
+agent keeps the context of the whole review. The line the press sends says which teammate
+pressed. **Update** and **Share** stay yours, and a teammate's Settings says whose page it is
+instead.
+
+A shared page does nothing on Overleaf, for you as well: the leaf tab and the Overleaf part of
+Settings are gone, and Live sync stops. Work together on Overleaf in Overleaf itself. The
+project's link stays in the configuration, and Overleaf comes back once you stop sharing,
+by removing `share`.
+
+Share only with people you would let work in your account. Saving the source and building
+the paper run as you: LaTeX and latexmk can write files and run programs in the paper's folder,
+so a teammate who saves the source can do what your account can. Your agent also follows their
+requests, limited to the paper.
+
+A teammate opens the page at the same address, such as `http://localhost:8765`, from their own
+login on the machine, or through their own SSH forward as below.
+
 ## Opening the page from another device
 
 <picture>

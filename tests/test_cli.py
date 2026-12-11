@@ -7,6 +7,7 @@ mcp.  Comment management lives in the browser and the MCP tools.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -396,3 +397,18 @@ def test_terms_refuses_a_missing_guideline(project_dir, capsys, monkeypatch):
     (project_dir / ".tex-mcp-web.yaml").write_text("main: main.tex\nguideline: nope\n", encoding="utf-8")
     assert main(["terms"]) == 1
     assert "nope" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing a page needs Linux")
+def test_config_shares_the_page_with_accounts_of_this_machine(project_dir, capsys):
+    import getpass
+
+    main(["init", "--main", "main.tex"])
+    me = getpass.getuser()
+    assert main(["config", "share", f"{me}, "]) == 0
+    assert yaml.safe_load((project_dir / ".tex-mcp-web.yaml").read_text(encoding="utf-8"))["share"] == [me]
+    capsys.readouterr()
+    assert main(["config", "share", "no-such-account-here"]) == 1
+    assert "no account no-such-account-here" in capsys.readouterr().err
+    assert main(["config", "share", ""]) == 0
+    assert yaml.safe_load((project_dir / ".tex-mcp-web.yaml").read_text(encoding="utf-8"))["share"] == []
