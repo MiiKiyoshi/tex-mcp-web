@@ -173,7 +173,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 _CONFIG_KEYS = ("main", "dir", "port", "compiler", "watch", "ignore", "references", "guideline", "page_token",
-                "overleaf", "overleaf_sync")
+                "overleaf", "overleaf_sync", "share")
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -224,6 +224,15 @@ def cmd_config(args: argparse.Namespace) -> int:
             return 1
     elif args.key in ("watch", "ignore"):
         value = [p.strip() for p in args.value.split(",") if p.strip()]
+    elif args.key == "share":
+        from .config import Config
+
+        value = [name.strip() for name in args.value.split(",") if name.strip()]
+        try:
+            Config.from_dict({"main": "main.tex", "share": value})
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
     elif args.key == "guideline":
         from .config import Config, get_guideline_files
 

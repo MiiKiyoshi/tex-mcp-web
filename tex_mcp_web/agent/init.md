@@ -53,6 +53,13 @@ its connection has been verified.
   is none.
 - Page token: off by default. Every account on a machine can reach the page's port, so on a
   machine that other people log in to, such as a lab server, the page token keeps them out.
+- Share: none by default. On Linux, the user can instead let chosen accounts of the machine
+  open the page, comment and call the user's agent; the page then answers only the user and
+  those accounts, the page token is not used, and the page does nothing on Overleaf, so a
+  paper that is an Overleaf project is shared on Overleaf instead. A teammate who saves the source can run
+  programs as the user through the build, so tell the user to share only with people they
+  would let work in their account. Ask it only on Linux, after the page token, as which
+  accounts will work on the paper with them, typed in plain chat.
 - Translation: `setup_info()` reports it under `translation`. It is off while `language` is
   unset. Confirm asks about it with the other choices.
 
@@ -70,6 +77,7 @@ an option to fill in. Without such a tool, show the choices as briefly as this:
     paper      : paper2/main.tex
     page       : http://localhost:8765
     page token : off  (on: the page opens only from its link, for a machine others log in to)
+    share      : none (accounts on this machine that may open the page and call your agent)
     translation: off  (Korean: each paragraph of the source shown in Korean beside it)
 
 When the folder has a paper, add one more line that asks whether it is also an Overleaf
@@ -100,7 +108,7 @@ change this MCP process's startup directory.
 
     tex-mcp-web --port <port> init --main <file>
     tex-mcp-web config dir <folder>      # right after init, when the paper is in another folder
-    tex-mcp-web config <compiler|watch|ignore|references|guideline|page_token> <value>   # only for changed fields
+    tex-mcp-web config <compiler|watch|ignore|references|guideline|page_token|share> <value>   # only for changed fields
 
 Continue only if init succeeds and the expected local config exists. Before changing any
 setting, run `tex-mcp-web config` without arguments and confirm that it selects the intended

@@ -2,9 +2,12 @@
 
 from pathlib import Path
 
+import os
+import sys
 import yaml
 import pytest
 
+from tex_mcp_web.shared import accounts
 from tex_mcp_web.config import (
     Config,
     create_config,
@@ -437,3 +440,51 @@ def test_agents_names_the_agents_the_bell_can_call_beside_the_session_listening(
                   {"second": {"models": ["rm -rf"]}}, {"second": {"clients": []}}):
         with pytest.raises(ValueError, match="agents must be names"):
             Config.from_dict({"main": "main.tex", "agents": wrong})
+
+
+class TestShare:
+    """share names the accounts on this machine the page is shared with."""
+
+    me = accounts.name_of(accounts.owner())
+
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+    def test_a_shared_page_has_no_overleaf(self):
+        me = accounts.name_of(accounts.owner())
+        link = "https://www.overleaf.com/project/0123456789abcdef01234567"
+        config = Config.from_dict({"main": "main.tex", "share": [me], "overleaf": link,
+                                   "overleaf_sync": True, "overleaf_picked": True})
+        assert (config.overleaf, config.overleaf_sync, config.overleaf_picked) == (None, False, False)
+        assert Config.from_dict({"main": "main.tex", "overleaf": link}).overleaf == link
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+    def test_share_lists_accounts(self):
+        config = Config.from_dict({"main": "main.tex", "share": [self.me]})
+        assert config.share == [self.me]
+        assert config.shared_uids() == frozenset({os.getuid()})
+        assert config.to_dict()["share"] == [self.me]
+
+    def test_share_absent_is_none(self):
+        config = Config.from_dict({"main": "main.tex"})
+        assert config.share is None and config.shared_uids() is None
+        assert "share" not in config.to_dict()
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+    def test_an_empty_share_is_kept(self):
+        config = Config.from_dict({"main": "main.tex", "share": []})
+        assert config.shared_uids() == frozenset() and config.to_dict()["share"] == []
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sharing needs Linux")
+    def test_share_rejects_an_unknown_account(self):
+        with pytest.raises(ValueError, match="no-such-account-here"):
+            Config.from_dict({"main": "main.tex", "share": ["no-such-account-here"]})
+
+    @pytest.mark.parametrize("raw", [{"ghpark": "Gwanho"}, 3, "ghpark", [3]])
+    def test_share_is_a_list_of_account_names(self, raw):
+        with pytest.raises(ValueError, match="share"):
+            Config.from_dict({"main": "main.tex", "share": raw})
+
+    def test_share_needs_linux(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        with pytest.raises(ValueError, match="sharing needs Linux"):
+            Config.from_dict({"main": "main.tex", "share": [self.me]})
