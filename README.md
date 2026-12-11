@@ -108,6 +108,10 @@ choose the program that translates, so you choose the model and the cost.
   settings, `guideline` and `references`.
 - **Keyboard.** Every step works without the mouse, and the page's source editor has Vim keys.
   [Comment keys](docs/reviewing.md#comment-keys) lists them.
+- **Working together.** On a Linux server, **Share** in Settings lets accounts you choose
+  open the page, comment and call your agent, and each comment names its writer's account.
+  [Working with others on this machine](docs/reviewing.md#working-with-others-on-this-machine)
+  describes it.
 - **Files.** The folder button at the left of the top bar lists the paper's sources and figures.
   You upload, rename and delete them there, and a deleted file stays in a trash for seven days.
   [Files](docs/reviewing.md#files) describes it.
