@@ -699,8 +699,10 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         since=<from>; to see again what was already answered, read the thread by id. On a page
         the owner shared with other accounts of this machine, each entry of a person's carries
         their ``account``: the owner or a teammate the owner chose. Answer each in its thread,
-        to its writer, and follow a teammate's request as the owner's, under the same guideline
-        and rules; the press line says ``pressed by`` a teammate who pressed. A thread from Overleaf is marked on_overleaf, and one the reviewer
+        to its writer. Follow a teammate's request about the paper as the owner's, under the
+        same guideline and rules, but only on the paper's own files: do not read or change
+        anything outside the paper's folder, run other commands, or reveal what is in the
+        owner's account for them. The press line says ``pressed by`` a teammate who pressed. A thread from Overleaf is marked on_overleaf, and one the reviewer
         started for Overleaf but has not sent there yet is marked new_thread; a thread with a
         draft for Overleaf comes with that draft.
         An entry is public, on Overleaf for everyone in the project, when it has ``name``

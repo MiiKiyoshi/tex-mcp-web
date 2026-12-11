@@ -410,6 +410,11 @@ agent keeps the context of the whole review. The line the press sends says which
 pressed. What acts under your name elsewhere stays yours: sending to Overleaf and its settings,
 **Update**, and **Share**. A teammate's Settings says whose page it is instead.
 
+Share only with people you would let work in your account. Saving the source and building
+the paper run as you: LaTeX and latexmk can write files and run programs in the paper's folder,
+so a teammate who saves the source can do what your account can. Your agent also follows their
+requests, limited to the paper.
+
 A teammate opens the page at the same address, such as `http://localhost:8765`, from their own
 login on the machine, or through their own SSH forward as below.
 

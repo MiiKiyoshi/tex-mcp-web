@@ -668,7 +668,7 @@ class TexMcpWebServer:
                           handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
         """Refuse a teammate what acts as the owner (OWNER_ONLY)."""
         if not accounts.is_owner(request) and any(
-                request.method in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
+                ("GET" if request.method == "HEAD" else request.method) in methods and (request.path == prefix or request.path.startswith(prefix.rstrip("/") + "/"))
                 for methods, prefix in self.OWNER_ONLY):
             raise web.HTTPForbidden(text=f"Only {accounts.name_of(os.getuid())}, whose page this is, can do this.")
         # What the request writes in the comments goes under its writer's account.
@@ -697,6 +697,8 @@ class TexMcpWebServer:
         if err is not None:
             return err
         names = data.get("accounts") if isinstance(data, dict) else None
+        if not isinstance(names, list):
+            return web.json_response({"error": "accounts must be a list of account names"}, status=400)
         path = self.config.config_path
         if path is None:
             return web.json_response({"error": f"this paper has no {DEFAULT_CONFIG_NAME}"}, status=409)
@@ -704,9 +706,9 @@ class TexMcpWebServer:
         raw["share"] = names
         try:
             Config.from_dict(raw, path)
+            _set_config_keys(path, {"share": names})
         except ValueError as error:
             return web.json_response({"error": str(error)}, status=400)
-        path.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
         await self.apply_config()
         return web.json_response({"share": self.config.share})
 
@@ -975,13 +977,24 @@ class TexMcpWebServer:
 
     # ----- websocket -----
 
+    def _teammates_overleaf(self) -> web.Response | None:
+        """A 403 for a teammate's request that would act on Overleaf, which it does as the
+        owner, with the owner's cookie and name; None for the owner and the page's own work."""
+        writer = WRITER.get()
+        if writer is None or writer == accounts.name_of(os.getuid()):
+            return None
+        return web.json_response({"error": f"Only {accounts.name_of(os.getuid())}, whose page this is, "
+                                           "can act on Overleaf."}, status=403)
+
     async def _close_unshared(self) -> None:
-        """Close the pages of the accounts the page is no longer shared with."""
-        if self.shared is None:
-            return
-        allowed = {*(self.config.share or []), accounts.name_of(os.getuid())}
+        """Close the pages the page would no longer answer: with share set, each but the owner's
+        and those of the accounts listed, including pages opened before it was set, whose
+        account is not known; with share gone under a page token, each teammate's."""
+        owner = accounts.name_of(os.getuid())
+        allowed = {*(self.config.share or []), owner}
         for ws, account in list(self.ws_accounts.items()):
-            if account is not None and account not in allowed:
+            if (account not in allowed if self.shared is not None
+                    else self.config.page_token and account is not None and account != owner):
                 self.websockets.discard(ws)
                 self.ws_accounts.pop(ws, None)
                 await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"no longer shared")
@@ -1945,6 +1958,8 @@ class TexMcpWebServer:
         the commit Overleaf's branch was at and the draft the reply came from, if any: the
         agent may write another while the reply goes. Readings wait meanwhile: one begun
         before this would bring the reply in again as someone else's."""
+        if (refused := self._teammates_overleaf()) is not None:
+            return refused, "", None
         cookie = overleaf.read_cookie()
         if cookie is None:
             return web.json_response({"error": "paste your Overleaf session cookie first"}, status=401), "", None
@@ -2885,6 +2900,8 @@ class TexMcpWebServer:
         project, and then here, so that what Overleaf does not take is not shown as done. A
         thread's first message is deleted with its thread, as on Overleaf. A message sent a
         moment ago is not yet known by the id Overleaf gave it, so Overleaf is read first."""
+        if (refused := self._teammates_overleaf()) is not None:
+            return refused
         comment = self.comments.get(cid)
         entry = comment.thread[index] if comment is not None and 0 <= index < len(comment.thread) else None
         if entry is None:
@@ -3108,6 +3125,8 @@ class TexMcpWebServer:
         *times* gives a comment resolved here the moment it had, by its id. What Overleaf
         refuses, and every thread after it, stays as it was on both, and the refusal is
         returned. None once Overleaf has taken them all."""
+        if (refused := self._teammates_overleaf()) is not None:
+            return refused
         async with self._overleaf_import:
             cookie = overleaf.read_cookie()
             if cookie is None:
@@ -3239,6 +3258,11 @@ class TexMcpWebServer:
         cid = request.match_info["id"]
         if (refused := self._follows_overleaf(cid)) is not None:
             return refused
+        # On a shared page a thread goes only with every message a person wrote in it theirs.
+        comment = self.comments.get(cid)
+        for index, entry in enumerate(comment.thread if comment is not None else []):
+            if entry.author == "human" and (refused := self._not_theirs(request, comment, index)) is not None:
+                return refused
         if not self.comments.delete(cid):
             return web.json_response({"error": f"no comment {cid}"}, status=404)
         await self.broadcast({"type": "comment_deleted", "id": cid})

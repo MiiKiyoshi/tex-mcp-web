@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -271,7 +272,7 @@ async def test_the_owner_shares_from_the_page_and_it_applies_at_once(shared, who
     assert (await (await client.get("/share/accounts")).json())[0]["name"] == "mate"
     answer = await client.post("/share", json={"accounts": ["mate", "stranger"]})
     assert answer.status == 200 and (await answer.json())["share"] == ["mate", "stranger"]
-    assert "share:\n- mate\n- stranger\n" in (folder / ".tex-mcp-web.yaml").read_text(encoding="utf-8")
+    assert yaml.safe_load((folder / ".tex-mcp-web.yaml").read_text(encoding="utf-8"))["share"] == ["mate", "stranger"]
     who["uid"] = STRANGER
     assert (await client.get("/comments")).status == 200
     who["uid"] = OWNER
@@ -284,3 +285,74 @@ async def test_the_share_list_is_the_owners_alone(shared, who, method, path) -> 
     client, _, _ = shared
     who["uid"] = MATE
     assert (await getattr(client, method)(path, json={"accounts": ["mate"]})).status == 403
+
+
+async def closes(ws) -> None:
+    while (await ws.receive()).type not in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING):
+        pass
+
+
+async def test_a_teammate_does_nothing_on_overleaf_through_a_comment(shared, who, monkeypatch) -> None:
+    client, server, _ = shared
+    who["uid"] = OWNER
+    made = await (await client.post("/comments", json=COMMENT)).json()
+    # The thread came from Overleaf: resolving or reopening it reaches Overleaf as the owner.
+    monkeypatch.setattr(server, "_overleaf_ledger", lambda: {"t1": {"comment": made["id"]}})
+    who["uid"] = MATE
+    sent = await client.post(f"/comments/{made['id']}/reply", json={"text": "To all.", "overleaf": True})
+    assert sent.status == 403
+    assert (await client.post(f"/comments/{made['id']}/resolve")).status == 403
+    assert (await client.post("/comments/status", json={"ids": [made["id"]], "status": "resolved"})).status == 403
+    assert [entry["text"] for entry in server.comments.get(made["id"]).to_dict()["thread"]] == ["Say more."]
+
+
+@pytest.mark.parametrize("path", ["/share/accounts", "/overleaf/upstream"])
+async def test_head_is_refused_where_get_is(shared, who, path) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    assert (await client.head(path)).status == 403
+
+
+async def test_a_teammate_deletes_only_a_thread_of_their_own(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = OWNER
+    owners = await (await client.post("/comments", json=COMMENT)).json()
+    who["uid"] = MATE
+    assert (await client.delete(f"/comments/{owners['id']}")).status == 403
+    mine = await (await client.post("/comments", json=COMMENT)).json()
+    assert (await client.delete(f"/comments/{mine['id']}")).status == 200
+
+
+async def test_sharing_turned_on_closes_the_pages_opened_before(tmp_path: Path, who) -> None:
+    config = paper(tmp_path, "")
+    client, server = await started(config)
+    try:
+        who["uid"] = STRANGER
+        ws = await client.ws_connect("/ws")
+        await ws.receive_json()
+        config.write_text("main: paper.tex\nshare: [mate]\n", encoding="utf-8", newline="")
+        await server.apply_config()
+        await closes(ws)
+    finally:
+        await client.close()
+
+
+async def test_sharing_turned_off_under_a_page_token_closes_a_teammates_page(shared, who) -> None:
+    client, server, folder = shared
+    who["uid"] = MATE
+    ws = await client.ws_connect("/ws")
+    await ws.receive_json()
+    (folder / ".tex-mcp-web.yaml").write_text("main: paper.tex\npage_token: true\n", encoding="utf-8", newline="")
+    await server.apply_config()
+    await closes(ws)
+
+
+async def test_sharing_from_the_page_keeps_the_rest_of_the_configuration(shared, who) -> None:
+    client, _, folder = shared
+    config = folder / ".tex-mcp-web.yaml"
+    config.write_text("# my paper\nmain: paper.tex  # the top file\nshare: [mate]\n", encoding="utf-8", newline="")
+    who["uid"] = OWNER
+    assert (await client.post("/share", json={"accounts": ["mate", "stranger"]})).status == 200
+    assert config.read_text(encoding="utf-8").startswith("# my paper\nmain: paper.tex  # the top file\n")
+    assert (await client.post("/share", json={})).status == 400
+    assert "stranger" in config.read_text(encoding="utf-8")
