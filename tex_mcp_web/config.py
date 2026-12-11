@@ -1,5 +1,6 @@
 """Configuration loading and validation for tex_mcp_web."""
 
+import sys
 import os
 import re
 import shlex
@@ -9,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from .shared import agents, shared_file
+from .shared import accounts, agents, shared_file
 
 DEFAULT_PORT = 8765
 
@@ -77,6 +78,9 @@ class Config:
             Update in its menu.
         page_token: The page answers only a browser that opened its link with the
             reviewer's token, for a machine other people log in to.
+        share: The accounts on this machine the page is shared with, by name: the page then
+            answers only them and its owner, the account it runs as. None, when unset, shares
+            nothing and checks no account. Linux only.
         config_path: Path to .tex-mcp-web.yaml file (used to resolve watch_dir).
     """
 
@@ -98,6 +102,7 @@ class Config:
     page_token: bool = False
     update_check: bool = True
     agents: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    share: list[str] | None = None
     config_path: Path | None = None
 
     @classmethod
@@ -122,8 +127,13 @@ class Config:
             page_token=_switch(data, "page_token"),
             update_check=_switch(data, "update_check", True),
             agents=agents.parse(data.get("agents")),
+            share=_share(data),
             config_path=config_path,
         )
+
+    def shared_uids(self) -> frozenset[int] | None:
+        """The uids of the accounts in share, or None while the page is not shared."""
+        return None if self.share is None else frozenset(accounts.uid_of(name) for name in self.share)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert config to dictionary (for API responses)."""
@@ -160,6 +170,8 @@ class Config:
             d["update_check"] = False
         if self.agents:
             d["agents"] = self.agents
+        if self.share is not None:
+            d["share"] = list(self.share)
         return d
 
 
@@ -424,6 +436,20 @@ def get_main_file(config: Config) -> Path:
     """Get the absolute path to the main TeX file."""
     watch_dir = get_watch_dir(config)
     return watch_dir / config.main
+
+
+def _share(data: dict[str, Any]) -> list[str] | None:
+    """The accounts share names, each one this machine has, or None when it is unset."""
+    raw = data.get("share")
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
+        raise ValueError("share must be a list of account names on this machine")
+    if not sys.platform.startswith("linux"):
+        raise ValueError("share: sharing needs Linux, where the page can tell the accounts apart")
+    for name in raw:
+        accounts.uid_of(name)
+    return list(raw)
 
 
 def _switch(data: dict[str, Any], key: str, unset: bool = False) -> bool:

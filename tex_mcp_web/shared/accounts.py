@@ -15,7 +15,6 @@ the others. A copy is never edited by hand.
 from __future__ import annotations
 
 import ipaddress
-import pwd
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -70,6 +69,8 @@ def peer_uid(peer: tuple | None, proc_net: Path = PROC_NET, sockname: tuple | No
 
 def uid_of(name: str) -> int:
     """The uid of the account *name*. ValueError names an account this machine lacks."""
+    import pwd  # Not on Windows, where nothing is shared.
+
     try:
         return pwd.getpwnam(name).pw_uid
     except KeyError:
@@ -78,6 +79,8 @@ def uid_of(name: str) -> int:
 
 def name_of(uid: int) -> str:
     """The name of the account *uid*, or the number when it has none."""
+    import pwd
+
     try:
         return pwd.getpwuid(uid).pw_name
     except KeyError:
