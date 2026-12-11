@@ -231,3 +231,56 @@ async def test_the_press_line_is_as_before_on_a_page_not_shared(tmp_path: Path, 
         assert "pressed by" not in server._review_line(press)
     finally:
         await client.close()
+
+
+async def test_the_owner_does_not_rewrite_a_teammates_words_either(shared, who) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    made = await (await client.post("/comments", json=COMMENT)).json()
+    who["uid"] = OWNER
+    assert (await client.post(f"/comments/{made['id']}/edit", json={"index": 0, "text": "Changed."})).status == 403
+
+
+def test_the_people_of_this_machine_are_listed_without_the_owner(tmp_path: Path, monkeypatch) -> None:
+    import types
+    homes = tmp_path / "home"
+    for name in ("boss", "mate", "intern"):
+        (homes / name).mkdir(parents=True)
+    users = [types.SimpleNamespace(pw_name=name, pw_uid=uid, pw_dir=str(homes / name))
+             for name, uid in (("boss", OWNER), ("mate", MATE), ("intern", STRANGER), ("daemon", 2),
+                               ("nobody", 65534), ("gone", 5003))]
+    monkeypatch.setattr(accounts, "_users", lambda: users)
+    monkeypatch.setattr(accounts, "_logged_in", lambda: {"mate"})
+    proc = tmp_path / "proc"
+    for pid, uid, comm, cmdline in ((10, STRANGER, "python3", b"python\0-m\0tex_mcp_web.cli\0mcp\0"),
+                                    (11, MATE, "bash", b"bash\0")):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "status").write_text(f"Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        (proc / str(pid) / "comm").write_text(f"{comm}\n")
+        (proc / str(pid) / "cmdline").write_bytes(cmdline)
+    assert accounts.people(OWNER, frozenset({MATE}), proc) == [
+        {"name": "intern", "online": False, "tools": True, "shared": False},
+        {"name": "mate", "online": True, "tools": False, "shared": True},
+    ]
+
+
+async def test_the_owner_shares_from_the_page_and_it_applies_at_once(shared, who, monkeypatch) -> None:
+    client, server, folder = shared
+    monkeypatch.setattr(accounts, "people", lambda owner, shared, proc=None: [
+        {"name": "mate", "online": True, "tools": False, "shared": True}])
+    assert (await (await client.get("/share/accounts")).json())[0]["name"] == "mate"
+    answer = await client.post("/share", json={"accounts": ["mate", "stranger"]})
+    assert answer.status == 200 and (await answer.json())["share"] == ["mate", "stranger"]
+    assert "share:\n- mate\n- stranger\n" in (folder / ".tex-mcp-web.yaml").read_text(encoding="utf-8")
+    who["uid"] = STRANGER
+    assert (await client.get("/comments")).status == 200
+    who["uid"] = OWNER
+    assert (await client.post("/share", json={"accounts": ["nobody-here"]})).status == 400
+    assert (await client.post("/share", json={"accounts": "mate"})).status == 400
+
+
+@pytest.mark.parametrize(("method", "path"), [("get", "/share/accounts"), ("post", "/share")])
+async def test_the_share_list_is_the_owners_alone(shared, who, method, path) -> None:
+    client, _, _ = shared
+    who["uid"] = MATE
+    assert (await getattr(client, method)(path, json={"accounts": ["mate"]})).status == 403

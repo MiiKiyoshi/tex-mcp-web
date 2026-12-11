@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import sys
 from collections.abc import Awaitable, Callable
+from typing import Any
 from pathlib import Path
 
 from aiohttp import web
@@ -115,3 +116,46 @@ def only_shared(owner: int, shared: Callable[[], frozenset[int] | None]) -> Call
         return await handler(request)
 
     return middleware
+
+
+def _users() -> list:
+    import pwd
+
+    return pwd.getpwall()
+
+
+def _logged_in() -> set[str]:
+    import psutil
+
+    return {user.name for user in psutil.users()}
+
+
+def _runs_a_review_tool(proc: Path) -> set[int]:
+    """The uids that run labdeck or a review tool, from the processes /proc shows."""
+    found: set[int] = set()
+    for folder in proc.iterdir() if proc.is_dir() else ():
+        if not folder.name.isdigit():
+            continue
+        try:
+            status = (folder / "status").read_text(encoding="utf-8", errors="replace")
+            uid = int(next(line.split()[1] for line in status.splitlines() if line.startswith("Uid:")))
+            comm = (folder / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            cmdline = (folder / "cmdline").read_bytes()
+        except (OSError, StopIteration, ValueError, IndexError):
+            continue
+        if comm == "labdeck" or b"tex_mcp_web" in cmdline or b"html_mcp_web" in cmdline:
+            found.add(uid)
+    return found
+
+
+def people(owner: int, shared: frozenset[int] | None, proc: Path = Path("/proc")) -> list[dict[str, Any]]:
+    """The people on this machine the owner can share the page with, by name: each account
+    with a home folder (uid 1000 to 59999) but the owner's, whether it is logged in now,
+    whether it runs labdeck or a review tool, and whether the page is shared with it."""
+    online = _logged_in()
+    working = _runs_a_review_tool(proc)
+    found = [{"name": user.pw_name, "online": user.pw_name in online, "tools": user.pw_uid in working,
+              "shared": shared is not None and user.pw_uid in shared}
+             for user in _users()
+             if 1000 <= user.pw_uid < 60000 and user.pw_uid != owner and Path(user.pw_dir).is_dir()]
+    return sorted(found, key=lambda person: person["name"])

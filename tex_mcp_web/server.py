@@ -683,12 +683,38 @@ class TexMcpWebServer:
         return web.json_response({"account": request.get("account"), "owner": accounts.name_of(os.getuid()),
                                   "owner_view": accounts.is_owner(request), "sharing": self.shared is not None})
 
+    async def _handle_share_accounts(self, request: web.Request) -> web.Response:
+        """The people the owner can share the page with (accounts.people)."""
+        return web.json_response(await asyncio.to_thread(accounts.people, os.getuid(), self.shared))
+
+    async def _handle_share(self, request: web.Request) -> web.Response:
+        """Share the page with the accounts named, written into the configuration as share,
+        which applies at once."""
+        data, err = await self._read_json(request)
+        if err is not None:
+            return err
+        names = data.get("accounts") if isinstance(data, dict) else None
+        path = self.config.config_path
+        if path is None:
+            return web.json_response({"error": f"this paper has no {DEFAULT_CONFIG_NAME}"}, status=409)
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw["share"] = names
+        try:
+            Config.from_dict(raw, path)
+        except ValueError as error:
+            return web.json_response({"error": str(error)}, status=400)
+        path.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        await self.apply_config()
+        return web.json_response({"share": self.config.share})
+
     def _build_app(self) -> web.Application:
         app = web.Application(client_max_size=8 * 1024 * 1024,
                               middlewares=[only_its_own_pages("tex-mcp-web"),
                                            accounts.only_shared(os.getuid(), lambda: self.shared),
                                            self._only_with_its_token, self._owners_own])
         app.router.add_get("/account", self._handle_account)
+        app.router.add_get("/share/accounts", self._handle_share_accounts)
+        app.router.add_post("/share", self._handle_share)
         app.router.add_get("/", self._handle_root)
         app.router.add_get("/static/{name:.*}", self._handle_static)
         app.router.add_get("/ws", self._handle_ws)
@@ -2809,10 +2835,13 @@ class TexMcpWebServer:
     def _not_theirs(self, request: web.Request, comment: Comment | None, index: int) -> web.Response | None:
         """On a shared page, a 403 for a teammate changing an entry that is not theirs: one
         another account wrote, or one on Overleaf, which goes there under the owner's name."""
-        if self.shared is None or accounts.is_owner(request) or comment is None or not 0 <= index < len(comment.thread):
+        if self.shared is None or comment is None or not 0 <= index < len(comment.thread):
             return None
         entry = comment.thread[index]
-        if entry.name is not None or entry.overleaf is not None or entry.account != request.get("account"):
+        owner = accounts.is_owner(request)
+        # The owner keeps the entries written before the page was shared, which name no one.
+        others = entry.account != request.get("account") and not (owner and entry.account is None)
+        if others or (not owner and (entry.name is not None or entry.overleaf is not None)):
             return web.json_response({"error": "you can only change your own messages"}, status=403)
         return None
 
