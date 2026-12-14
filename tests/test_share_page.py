@@ -2,6 +2,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -131,3 +132,17 @@ def test_the_shared_server_modules_import_nothing_of_a_tool() -> None:
                 for name in names:
                     top = name.split(".")[0]
                     assert top in sys.stdlib_module_names | {"aiohttp", "psutil"}, f"shared/{path.name} imports {name}"
+
+
+def test_the_shared_stylesheets_read_only_what_the_shared_files_set() -> None:
+    """A shared stylesheet goes into pages whose own styles differ, so every variable it reads
+    is one the shared files set, for each theme. One that nothing set fell back to a fixed grey,
+    which a dark theme drew nearly as dark as the ground under it."""
+    shared = ROOT / "tex_mcp_web" / "static" / "shared"
+    sheets = {path.name: path.read_text(encoding="utf-8") for path in shared.glob("*.css")}
+    scripts = "\n".join(path.read_text(encoding="utf-8") for path in shared.glob("*.js"))
+    given = {name for text in sheets.values() for name in re.findall(r"(--[\w-]+)\s*:", text)}
+    given |= set(re.findall(r"setProperty\(\s*[`'\"](--[\w-]+)", scripts))
+    for name, text in sheets.items():
+        unset = sorted(set(re.findall(r"var\(\s*(--[\w-]+)", text)) - given)
+        assert not unset, f"shared/{name} reads {unset}, which no shared file sets"
