@@ -85,6 +85,7 @@ export function createOverleafLive({
   const overleafLive = { snapshot: null, me: "", layer: null, notice: "", settled: false };
   const state = {
     overleafEdits: "",
+    waiting: "",
   };
   let cursorTelling = null;
 
@@ -121,6 +122,12 @@ export function createOverleafLive({
       : choosing.length
       ? `${choosing.length} file${choosing.length === 1 ? " needs" : "s need"} a decision; the rest are in sync with Overleaf.`
       : `${followed} file${followed === 1 ? "" : "s"} in sync with Overleaf.`;
+    // A snapshot comes with every burst of a collaborator's typing. Buttons made again each
+    // time are gone between the press and the release of a click, which then never fires, so
+    // they are made again only when the files waiting, or why, change.
+    const waiting = JSON.stringify(choosing.map((file) => [file.path, file.status, file.message]));
+    if (waiting === state.waiting) return;
+    state.waiting = waiting;
     $("#overleaf-sync-files").replaceChildren(...choosing.map((file) => overleafChoiceItem(file, false)));
     // A file that waits is said across the top of the page until it is settled, since edits
     // to it go nowhere meanwhile.
