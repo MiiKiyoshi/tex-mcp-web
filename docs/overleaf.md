@@ -286,14 +286,17 @@ An edit on Overleaf is written into the file within a second. A change to a file
 the page, another editor or the agent, is sent as the smallest edit that makes it, so comments
 on untouched words stay on them, and words typed over commented words keep the comment. If you
 save from the page over an edit from Overleaf, both are kept. Edits made on either side while
-no page was open are merged when one opens.
+no page was open are merged line by line when one opens, as git merges them: an edit both
+sides made alike, such as one pushed by git that is also in the file here, counts once, and
+only lines the two sides changed differently wait for your choice.
 
 Live never guesses which version to keep. Syncing stops for a file that differs with nothing
 to show which side changed it, for an edit that would delete every word of an open comment,
 and for an edit Overleaf rejects. A bar across the top of the page, and the editor on that
 file, say why and ask which version to keep, and edits to the file stay here until you choose.
 The version you don't keep is saved in `.tex-mcp-web/overleaf-sync/kept/`. A file that already
-has Overleaf's text, however it got there, counts as in sync. Live follows only documents in
+has Overleaf's text, however it got there, counts as in sync, and a file waiting for your
+choice stops waiting once it has Overleaf's text, as after a `git pull`. Live follows only documents in
 Overleaf's older format (`sharejs-text-ot`). Uploaded files are copied whole when either side
 replaces them, a new file here that matches `overleaf_add` is uploaded automatically, and a
 file deleted on one side waits for your choice, as with By hand. By hand and Live keep the
