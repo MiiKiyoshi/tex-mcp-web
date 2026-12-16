@@ -796,6 +796,60 @@ async def test_when_overleaf_no_longer_has_the_edits_apart_ones_come_together_on
         await opened.close()
 
 
+def test_a_merge_takes_an_edit_both_sides_made_alike_once_and_lines_apart_both() -> None:
+    """Merged line by line, as git merges: one edit made on both sides is made once, edits
+    to lines between the other side's edits come together, and only one line changed two
+    ways waits for a choice."""
+    base = "a\nb\nc\nd\ne\nf"
+    alike = base.replace("a\n", "A\n").replace("f", "F")
+    assert overleaf_sync.merge(base, alike, alike) == (alike, [])
+    theirs = alike.replace("c\n", "C\n")
+    merged, mine_moved = overleaf_sync.merge(base, theirs, alike.replace("d\n", "D\n"))
+    assert merged == "A\nb\nC\nD\ne\nF" == ot.apply(theirs, mine_moved)
+    assert overleaf_sync.merge(base, base.replace("c\n", "C1\n"), base.replace("c\n", "C2\n")) is None
+
+
+@pytest.mark.parametrize("history_kept", [True, False])
+async def test_an_edit_pushed_by_git_and_made_here_while_apart_is_agreement(paper, overleaf_site, history_kept) -> None:
+    """While no page was open, the edit made here also reached Overleaf by git, and a
+    coauthor edited a line between its parts there. Overleaf no longer has the edits since
+    both last agreed, or has them. The file takes the coauthor's line, and nothing waits."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link).open()
+    await opened.settled()
+    await opened.close()
+    ours = MAIN.replace("{article}", "{IEEEtran}").replace("\\end{document}", "% end\n\\end{document}")
+    opened.write("main.tex", ours)
+    await fake.coauthor("d-main", ot.diff(MAIN, ours))
+    await fake.coauthor("d-main", ot.diff(ours, ours.replace("The placer", "Their placer")))
+    if not history_kept:
+        fake.oldest = 10 ** 6
+    opened = await Review(paper, fake, link).open()
+    try:
+        await wait_for(lambda: opened.files().get("main.tex") == "synced")
+        assert opened.read("main.tex") == ours.replace("The placer", "Their placer") == fake.docs["d-main"]["text"]
+    finally:
+        await opened.close()
+
+
+async def test_a_file_waiting_for_a_choice_settles_once_it_holds_overleafs_text(paper, overleaf_site) -> None:
+    """A git pull brings Overleaf's text into a file that waits: both agree, so no choice is left."""
+    fake, link = overleaf_site
+    opened = await Review(paper, fake, link).open()
+    await opened.settled()
+    await opened.close()
+    await fake.coauthor("d-main", [{"p": MAIN.index("The placer"), "d": "The"}, {"p": MAIN.index("The placer"), "i": "Their"}])
+    opened.write("main.tex", MAIN.replace("The placer", "Our placer"))
+    opened = await Review(paper, fake, link).open()
+    try:
+        await wait_for(lambda: opened.files().get("main.tex") == "differs")
+        opened.write("main.tex", MAIN.replace("The placer", "Their placer"))
+        await wait_for(lambda: opened.files().get("main.tex") == "synced")
+        assert fake.docs["d-main"]["text"] == MAIN.replace("The placer", "Their placer")
+    finally:
+        await opened.close()
+
+
 async def test_a_connection_lost_after_overleaf_took_an_edit_does_not_send_it_twice(review) -> None:
     fake = review.fake
     await review.settled()
