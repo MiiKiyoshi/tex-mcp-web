@@ -4933,11 +4933,11 @@ def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path:
         browser = chrome.launch()
         browser.navigate(base)
         wait_until(lambda: browser.execute_script('return document.querySelector("#comment-search") !== null'))
-        drawn = browser.execute_script('''return import("/static/shared/markdown.js").then(({ renderMarkdown, markdownToText }) =>
+        drawn = browser.execute_script('''return import("/static/shared/markdown.js").then(({ renderMarkdown, renderWords }) =>
           arguments[0].map((text) => {
             const box = document.createElement("div");
             box.append(renderMarkdown(text));
-            return { html: box.innerHTML, nodes: box.childNodes.length, text: markdownToText(text) };
+            return { html: box.innerHTML, nodes: box.childNodes.length, text: renderWords(text).textContent };
           }));''', script_args=[[text for text, _, _ in MARKDOWN]])
         for (text, html, words), got in zip(MARKDOWN, drawn):
             if html is None:
@@ -4946,17 +4946,22 @@ def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path:
             else:
                 assert (got["html"], got["text"]) == (html, words)
         # KaTeX draws each formula once it has loaded, its source on hover; one it cannot read
-        # stays as written.
-        browser.execute_script('''import("/static/shared/markdown.js").then(({ renderMarkdown }) => {
+        # stays as written. The words alone draw their math too, a formula set apart in the line.
+        browser.execute_script('''import("/static/shared/markdown.js").then(({ renderMarkdown, renderWords }) => {
           const box = document.createElement("div");
           box.id = "math-box";
           box.append(renderMarkdown(arguments[0]));
-          document.body.append(box);
-        });''', script_args=[r"$x^2$ and $\frac{1}{$"])
-        wait_until(lambda: browser.execute_script('return !!document.querySelector("#math-box .katex")'))
+          const words = document.createElement("div");
+          words.id = "words-box";
+          words.append(renderWords(arguments[1]));
+          document.body.append(box, words);
+        });''', script_args=[r"$x^2$ and $\frac{1}{$", r"**Since** $$ a+b $$ holds"])
+        wait_until(lambda: browser.execute_script('return document.querySelectorAll("#math-box .katex, #words-box .katex").length === 2'))
         spans = browser.execute_script('''return Array.from(document.querySelectorAll("#math-box .math"), (span) =>
           [span.title, span.querySelector(".katex") ? null : span.textContent]);''')
         assert spans == [["x^2", None], [r"\frac{1}{", r"$\frac{1}{$"]]
+        assert browser.execute_script('''const box = document.querySelector("#words-box");
+          return [box.querySelector("strong, .katex-display, .display") === null, box.firstChild.data];''') == [True, "Since "]
     finally:
         if browser is not None:
             browser.quit()
