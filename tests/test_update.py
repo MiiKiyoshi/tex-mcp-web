@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tex_mcp_web import __version__
+from tex_mcp_web.shared import relay
 from tex_mcp_web.shared.tool import Tool
 from tex_mcp_web.shared.update import Update, UpdateError
 from tex_mcp_web.tool import TOOL
@@ -57,6 +58,28 @@ def test_what_runs_and_what_is_on_disk_are_read_apart(tmp_path, monkeypatch):
     monkeypatch.setattr(Update, "_git", lambda self: None)
     assert update.on_disk() == f"0.1.0+{second}"
     assert Update(CLONED, "0.1.0", lambda: True).version == "0.1.0"
+
+
+def test_a_commit_that_leaves_the_python_files_as_they_are_runs_at_once(tmp_path, monkeypatch):
+    """A pull that changes only the files the page loads, which the server serves from disk,
+    starts no new server under the relay, which looks at the Python files: what runs is the new
+    commit at once, so the band asks only to load the page again. One that changes a Python
+    file runs once the server starts again."""
+    clone = tmp_path / "clone"
+    (clone / "pkg" / "static").mkdir(parents=True)
+    (clone / "pkg" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+    first = commit(clone)
+    monkeypatch.setattr(Update, "_git", lambda self: "git")
+    update = Update(CLONED, "0.1.0", lambda: True)
+    # As a server started in the clone at its first commit.
+    update.root, update.package, update._files = clone, clone / "pkg", relay.files_of(clone / "pkg")
+    update.version = f"0.1.0+{first}"
+    (clone / "pkg" / "static" / "page.js").write_text("export {};\n", encoding="utf-8")
+    second = commit(clone)
+    assert update.on_disk() == update.version == f"0.1.0+{second}"
+    (clone / "pkg" / "server.py").write_text("ANSWER = 42\n", encoding="utf-8")
+    third = commit(clone)
+    assert update.on_disk() == f"0.1.0+{third}" and update.version == f"0.1.0+{second}"
 
 
 def test_only_an_install_with_its_own_environment_updates_itself(tmp_path, monkeypatch):
