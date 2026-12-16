@@ -1106,6 +1106,9 @@ def create_server(binding: "ProjectBinding") -> "FastMCP":
         edit: id, entry, text, rev; rewrites an entry you wrote. delete: id; refused once the
         reviewer has written in the thread.
 
+        The review page draws text as markdown, with TeX math between $ and $ or $$ and $$;
+        write < and & as they are, never as HTML entities. Overleaf shows a draft as written.
+
         rev is the thread's token from read_comments; if the thread has changed since, the
         write is refused. edits names the source ranges a reply changed. A field the action
         does not take is refused. The reviewer resolves threads, not you. Returns id, status

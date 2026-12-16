@@ -17,10 +17,10 @@ def load_script():
 
 
 def test_the_shared_files_go_to_another_package_with_a_manifest_of_their_digests(tmp_path: Path) -> None:
-    """Every file of both shared folders, the page's and the server's, is copied byte for byte
-    into the same place in the other package, each folder's manifest names each with its
-    SHA-256, a file tex-mcp-web no longer shares leaves the copy, and a folder Python made
-    there stays."""
+    """Every file of the shared folders, the page's, KaTeX's and its fonts, and the server's, is
+    copied byte for byte into the same place in the other package, each folder's manifest names
+    each with its SHA-256, a file tex-mcp-web no longer shares leaves the copy, and a folder
+    Python made there stays."""
     share_page = load_script()
     package = tmp_path / "pkg"
     (package / "static" / "shared").mkdir(parents=True)
@@ -37,10 +37,12 @@ def test_the_shared_files_go_to_another_package_with_a_manifest_of_their_digests
                           "update.js", "update.css", "page-zoom.js", "panel-grips.js", "panel-grips.css",
                           "socket.js", "sidebar.js", "page-keys.js", "pdf-touch.js", "pdf-theme.js",
                           "pdf-view.js", "pdf-marks.js", "listeners.js"},
+        "static/katex": {"katex.min.js", "katex.min.css", "auto-render.min.js", "LICENSE", "VERSION"},
+        "static/katex/fonts": {"KaTeX_Main-Regular.woff2", "KaTeX_Math-Italic.woff2", "KaTeX_Size4-Regular.woff2"},
         "shared": {"__init__.py", "tool.py", "shared_file.py", "filelock.py", "agents.py", "calls.py",
                    "plugin_monitor.py", "monitor.py", "tied.py", "waiter.py", "update.py"},
     }
-    # A tool whose plugin has no hooks, and that has no tests beside it, gets the two folders alone.
+    # A tool whose plugin has no hooks, and that has no tests beside it, gets the folders alone.
     assert len(manifests) == len(expected)
     for (folder, wanted), manifest in zip(expected.items(), manifests):
         source, copy = ROOT / "tex_mcp_web" / folder, package / folder

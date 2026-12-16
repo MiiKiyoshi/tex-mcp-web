@@ -1,10 +1,11 @@
 """Copy what the review tools share into another tool, with a manifest per folder.
 
-Four folders are shared, each written in tex-mcp-web alone. Two are shared whole:
-tex_mcp_web/static/shared, the files the review pages load, and tex_mcp_web/shared, the server
-modules. The third, plugin/hooks, holds each tool's own hook beside the files they share,
-guide_record.py and python.sh, which runs a hook with a Python that runs, and only those files
-are shared, to a tool whose plugin has hooks. The fourth, tests, holds each tool's own tests
+Four parts are shared, each written in tex-mcp-web alone. Two are shared whole, folder by
+folder: tex_mcp_web/static/shared, the files the review pages load, with
+tex_mcp_web/static/katex and its fonts, the KaTeX they draw math with, and tex_mcp_web/shared,
+the server modules. The third, plugin/hooks, holds each tool's own hook beside the files they
+share, guide_record.py and python.sh, which runs a hook with a Python that runs, and only those
+files are shared, to a tool whose plugin has hooks. The fourth, tests, holds each tool's own tests
 beside chrome.py, the browser they drive, and only that file is shared, to a tool with a tests
 folder. This script copies each into the same place in another tool and writes MANIFEST.json
 there, with each shared file's SHA-256 and the tex-mcp-web commit they came from. That tool's
@@ -26,7 +27,7 @@ import sys
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "tex_mcp_web"
-FOLDERS = (Path("static") / "shared", Path("shared"))
+FOLDERS = (Path("static") / "shared", Path("static") / "katex", Path("static") / "katex" / "fonts", Path("shared"))
 HOOKS = Path("plugin") / "hooks"
 HOOK_FILES = ("guide_record.py", "python.sh")
 TESTS = Path("tests")

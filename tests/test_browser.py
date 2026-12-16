@@ -4893,8 +4893,14 @@ MARKDOWN = [
      f'<a href="https://example.com/a_b" {OPENS}>the guide</a> and <a href="https://example.org/x_y" {OPENS}>'
      f'https://example.org/x_y</a>. (see <a href="https://example.com/page" {OPENS}>https://example.com/page</a>)',
      "the guide and https://example.org/x_y. (see https://example.com/page)"),
+    (r"$f^*$ and $x^{2}_{i}$ in **bold $a_b$**, and set apart: $$ \frac{a}{b} $$",
+     '<span class="math" title="f^*">$f^*$</span> and <span class="math" title="x^{2}_{i}">$x^{2}_{i}$</span> in '
+     '<strong>bold <span class="math" title="a_b">$a_b$</span></strong>, and set apart: '
+     r'<span class="math display" title="\frac{a}{b}">$$ \frac{a}{b} $$</span>',
+     r"$f^*$ and $x^{2}_{i}$ in bold $a_b$, and set apart: $$ \frac{a}{b} $$"),
     # Written as they are.
-    ("snake_case_names, __init__, a*b*c, 2*3, x * y, $f^*$ and $g^*$, $x^{2}_{i}$ and $y^{2}_{j}$", None, None),
+    ("snake_case_names, __init__, a*b*c, 2*3, x * y", None, None),
+    (r"\$y$ costs $5 and $10, US$5 to US$10, and $ alone", None, None),
     ("tex_mcp_web/static/shared/comment-panel.js, src/*.js and lib/*.ts, C:\\tea\\*.txt", None, None),
     ("\\*not italic\\*, \\_x\\_, **unclosed and *half, it`s, `code`s", None, None),
     ("``quoted'' and ``again'', `single' and `other'", None, None),
@@ -4908,11 +4914,12 @@ MARKDOWN = [
 @needs_browser
 def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path: Path) -> None:
     """A comment's words are drawn as markdown: bold, italic, code, links, fenced code, lists one
-    level deep and one under it, and # to ### as a bold line, each line where it was written.
-    Everything else stays as written: words with underscores, math, paths, backslashes, LaTeX
-    quotes, HTML, a link to anything but http or https, and the − and + lines of a suggestion.
-    Text with no marks comes back as one text node. The words without their marks keep the
-    lines, a bullet as •."""
+    level deep and one under it, # to ### as a bold line, and math between $ and $ or $$ and $$,
+    each line where it was written. Math shows as written until KaTeX draws it, and stays so
+    where KaTeX cannot read it. Everything else stays as written: words with underscores,
+    prices, paths, backslashes, LaTeX quotes, HTML, a link to anything but http or https, and
+    the − and + lines of a suggestion. Text with no marks comes back as one text node. The words
+    without their marks keep the lines, a bullet as •, and math as written."""
     (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
     port = available_port()
     config_path = tmp_path / ".tex-mcp-web.yaml"
@@ -4938,6 +4945,18 @@ def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path:
                 assert got["html"] == text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             else:
                 assert (got["html"], got["text"]) == (html, words)
+        # KaTeX draws each formula once it has loaded, its source on hover; one it cannot read
+        # stays as written.
+        browser.execute_script('''import("/static/shared/markdown.js").then(({ renderMarkdown }) => {
+          const box = document.createElement("div");
+          box.id = "math-box";
+          box.append(renderMarkdown(arguments[0]));
+          document.body.append(box);
+        });''', script_args=[r"$x^2$ and $\frac{1}{$"])
+        wait_until(lambda: browser.execute_script('return !!document.querySelector("#math-box .katex")'))
+        spans = browser.execute_script('''return Array.from(document.querySelectorAll("#math-box .math"), (span) =>
+          [span.title, span.querySelector(".katex") ? null : span.textContent]);''')
+        assert spans == [["x^2", None], [r"\frac{1}{", r"$\frac{1}{$"]]
     finally:
         if browser is not None:
             browser.quit()
