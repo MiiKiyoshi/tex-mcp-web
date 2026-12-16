@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -416,6 +417,8 @@ class ProjectSync(_Records):
                     self._set(doc, "gone", "Deleted here, and still on Overleaf.")
                 elif doc.status == "gone" and there:
                     self._set(doc, "synced")
+                elif doc.status == "differs" and there:
+                    self._settle_alike(doc, self._read(doc))
                 if doc.status in ("synced", "sending", "held"):
                     self._absorb(doc)
                     await self._send(doc)
@@ -530,6 +533,7 @@ class ProjectSync(_Records):
         disk = self._read(doc)
         if waiting:     # Overleaf's text kept up to date; the reviewer's choice still waits
             doc.version, doc.server, doc.comments = version, theirs, comments
+            self._settle_alike(doc, disk)
             return
         if since >= 0:
             await self._catch_up(doc, ops, theirs, version, comments, disk)
@@ -568,10 +572,9 @@ class ProjectSync(_Records):
         # record and the write: that is not an edit, and the write is made below.
         if disk is not None and disk != doc.local and _sha(disk) != doc.local_before:
             if ops and _overlap(doc.server, theirs, disk):
-                doc.local = disk
-                self._set_first(doc, theirs, version, comments)
-                self._set(doc, "differs", "This file and Overleaf changed the same text while out of sync. "
-                                          "Choose which version to keep.")
+                # Edits whose stretches cross are brought together line by line, and the
+                # reviewer chooses only when both changed the same lines differently.
+                await self._merge_whole(doc, theirs, version, comments, disk)
                 return
             doc.pending = doc.pending + ot.diff(doc.local, disk)
             doc.local = disk
@@ -622,6 +625,14 @@ class ProjectSync(_Records):
         self._save(doc)
         self._set(doc, "synced")
         await self._send(doc)
+
+    def _settle_alike(self, doc: Doc, disk: str | None) -> None:
+        """A file waiting for a choice that has come to hold Overleaf's text, as a git pull
+        or the same edit made on both sides brings it, needs no choice any more."""
+        if disk is not None and disk == doc.server:
+            doc.inflight, doc.inflight_ids, doc.pending, doc.local = None, [], [], disk
+            self._save(doc)
+            self._set(doc, "synced")
 
     def _set_first(self, doc: Doc, theirs: str, version: int, comments: list) -> None:
         doc.version, doc.server, doc.comments = version, theirs, comments
@@ -1574,12 +1585,61 @@ class _ChangedMeanwhile(Exception):
 def merge(base: str, theirs: str, mine: str) -> tuple[str, ot.Op] | None:
     """Two texts changed from *base* brought together: the text holding both sides' edits,
     and my edit moved past theirs, which makes that text from *theirs*. None when both
-    changed the same place."""
-    their_edit, my_edit = ot.diff(base, theirs), ot.diff(base, mine)
-    if my_edit and their_edit and _overlap(base, theirs, mine):
+    changed the same lines in different ways.
+
+    The two sides are compared line by line, as git merges them: an edit both sides made
+    alike (one edit that reached Overleaf by git and the file here by the editor) is one
+    edit, and edits to lines apart come together however far the first edit of one side
+    lies from the last of the other."""
+    if mine in (theirs, base):
+        return theirs, []
+    if theirs == base:
+        return mine, ot.diff(theirs, mine)
+    if not _overlap(base, theirs, mine):
+        moved_mine, moved_theirs = ot.transform_x(ot.diff(base, mine), ot.diff(base, theirs))
+        return ot.apply(mine, moved_theirs), moved_mine
+    merged = _merge_lines(base, theirs, mine)
+    if merged is None:
         return None
-    moved_mine, moved_theirs = ot.transform_x(my_edit, their_edit)
-    return ot.apply(mine, moved_theirs), moved_mine
+    return merged, ot.diff(theirs, merged)
+
+
+def _merge_lines(base: str, theirs: str, mine: str) -> str | None:
+    """*theirs* and *mine* brought together line by line, or None when both changed the
+    same lines of *base*, or put lines in at one place, and the lines they made differ."""
+    lines = base.splitlines(keepends=True)
+    sides = [theirs.splitlines(keepends=True), mine.splitlines(keepends=True)]
+    hunks = sorted((i1, i2, side, j1, j2)
+                   for side, text in enumerate(sides)
+                   for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines, text, autojunk=False).get_opcodes()
+                   if tag != "equal")
+    out, at, k = [], 0, 0
+    while k < len(hunks):
+        low, high = hunks[k][0], hunks[k][1]
+        group = [hunks[k]]
+        k += 1
+        # Edits to the same lines are one group, and so are lines put in at one place,
+        # which could otherwise go in twice or in either order.
+        while k < len(hunks) and (hunks[k][0] < high
+                                  or hunks[k][0] == high and (hunks[k][0] == hunks[k][1] or low == high)):
+            high = max(high, hunks[k][1])
+            group.append(hunks[k])
+            k += 1
+        made = set()
+        for side in (0, 1):
+            own = [hunk for hunk in group if hunk[2] == side]
+            if not own:
+                continue
+            piece, pos = [], low
+            for i1, i2, _, j1, j2 in own:
+                piece += lines[pos:i1] + sides[side][j1:j2]
+                pos = i2
+            made.add("".join(piece + lines[pos:high]))
+        if len(made) > 1:
+            return None
+        out += lines[at:low] + [made.pop()]
+        at = high
+    return "".join(out + lines[at:])
 
 
 def _span(base: str, text: str) -> tuple[int, int]:
