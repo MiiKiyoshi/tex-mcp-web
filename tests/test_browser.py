@@ -4969,6 +4969,64 @@ def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path:
 
 
 @needs_browser
+def test_reveal_scrolls_the_box_around_an_element_and_no_box_outside_it(tmp_path: Path) -> None:
+    """reveal brings an element into view by the box that scrolls around it, in its own
+    document. A box around that one which lets no one scroll it stays where it is, also when
+    the element is in a frame: scrollIntoView scrolled such boxes up to the browser's window,
+    and in Safari the whole review page moved up when a comment was shown."""
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: get_json(f"{base}/paper") is not None)
+        browser = chrome.launch()
+        browser.navigate(base)
+        wait_until(lambda: browser.execute_script('return document.querySelector("#comment-search") !== null'))
+        # A box that hides what overflows it, holding a list that scrolls and a frame, each
+        # taller than the box, with a line far down in each.
+        browser.execute_script('''
+          const outer = document.createElement("div");
+          outer.id = "reveal-outer";
+          outer.style.cssText = "position: fixed; top: 0; left: 0; width: 300px; height: 200px; overflow: hidden; z-index: 99;";
+          const list = document.createElement("div");
+          list.id = "reveal-list";
+          list.style.cssText = "height: 300px; overflow: auto;";
+          list.innerHTML = '<div style="height: 1000px"></div><p id="reveal-line">line</p><div style="height: 1000px"></div>';
+          const frame = document.createElement("iframe");
+          frame.id = "reveal-frame";
+          frame.style.cssText = "display: block; width: 280px; height: 300px; border: 0;";
+          frame.srcdoc = '<body style="margin: 0"><div style="height: 1000px"></div><p id="far">far</p><div style="height: 1000px"></div></body>';
+          outer.append(list, frame);
+          document.body.append(outer);''')
+        wait_until(lambda: browser.execute_script(
+            'return document.querySelector("#reveal-frame").contentDocument?.querySelector("#far") != null'))
+        placed = browser.execute_script('''return import("/static/shared/dom.js").then(({ reveal }) => {
+          const outer = document.querySelector("#reveal-outer");
+          const list = document.querySelector("#reveal-list");
+          const line = document.querySelector("#reveal-line");
+          reveal(line, { block: "center" });
+          const inList = line.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          const afterList = [outer.scrollTop, Math.round(inList + line.offsetHeight / 2)];
+          list.scrollTop = 0;
+          const frame = document.querySelector("#reveal-frame");
+          const far = frame.contentDocument.querySelector("#far");
+          reveal(far, { block: "start" });
+          return [afterList, outer.scrollTop, document.scrollingElement.scrollTop,
+                  Math.round(far.getBoundingClientRect().top), frame.contentDocument.scrollingElement.scrollTop > 0];
+        });''')
+        assert placed == [[0, 150], 0, 0, 0, True]
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_an_agents_reply_shows_its_markdown_and_a_closed_card_its_words(tmp_path: Path) -> None:
     """An opened card draws a reply's bold, list and code, the list on the line under the words
     before it. A closed card shows the same words without their marks, and the search finds
