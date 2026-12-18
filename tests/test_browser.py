@@ -4969,8 +4969,8 @@ def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path:
 
 
 @needs_browser
-def test_reveal_scrolls_the_box_around_an_element_and_no_box_outside_it(tmp_path: Path) -> None:
-    """reveal brings an element into view by the box that scrolls around it, in its own
+def test_scroll_to_show_scrolls_the_box_around_an_element_and_no_box_outside_it(tmp_path: Path) -> None:
+    """scrollToShow brings an element into view by the box that scrolls around it, in its own
     document. A box around that one which lets no one scroll it stays where it is, also when
     the element is in a frame: scrollIntoView scrolled such boxes up to the browser's window,
     and in Safari the whole review page moved up when a comment was shown."""
@@ -5005,17 +5005,17 @@ def test_reveal_scrolls_the_box_around_an_element_and_no_box_outside_it(tmp_path
           document.body.append(outer);''')
         wait_until(lambda: browser.execute_script(
             'return document.querySelector("#reveal-frame").contentDocument?.querySelector("#far") != null'))
-        placed = browser.execute_script('''return import("/static/shared/dom.js").then(({ reveal }) => {
+        placed = browser.execute_script('''return import("/static/shared/dom.js").then(({ scrollToShow }) => {
           const outer = document.querySelector("#reveal-outer");
           const list = document.querySelector("#reveal-list");
           const line = document.querySelector("#reveal-line");
-          reveal(line, { block: "center" });
+          scrollToShow(line, { block: "center" });
           const inList = line.getBoundingClientRect().top - list.getBoundingClientRect().top;
           const afterList = [outer.scrollTop, Math.round(inList + line.offsetHeight / 2)];
           list.scrollTop = 0;
           const frame = document.querySelector("#reveal-frame");
           const far = frame.contentDocument.querySelector("#far");
-          reveal(far, { block: "start" });
+          scrollToShow(far, { block: "start" });
           return [afterList, outer.scrollTop, document.scrollingElement.scrollTop,
                   Math.round(far.getBoundingClientRect().top), frame.contentDocument.scrollingElement.scrollTop > 0];
         });''')
