@@ -5019,7 +5019,9 @@ def test_scroll_to_show_scrolls_the_box_around_an_element_and_no_box_outside_it(
           return [afterList, outer.scrollTop, document.scrollingElement.scrollTop,
                   Math.round(far.getBoundingClientRect().top), frame.contentDocument.scrollingElement.scrollTop > 0];
         });''')
-        assert placed == [[0, 150], 0, 0, 0, True]
+        # The line's middle is the list's, to a pixel: Safari rounds the scroll a pixel off.
+        (outer, middle), *rest = placed
+        assert outer == 0 and abs(middle - 150) <= 1 and rest == [0, 0, 0, True], placed
     finally:
         if browser is not None:
             browser.quit()
