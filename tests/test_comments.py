@@ -1157,3 +1157,32 @@ def test_the_monitor_looks_for_its_session_from_the_process_it_is_told(monkeypat
     monkeypatch.setattr(plugin_monitor, "session_of", lambda pid: asked.append(pid))
     monitor.main(TOOL, ["--from", "4242"])
     assert asked == [4242]
+
+
+def test_a_rewritten_word_stays_when_the_same_word_is_elsewhere():
+    """A word replaced where a comment sits keeps the comment there, though the same word
+    still occurs once further on: that one was in the text all along and is not the
+    comment's word moved."""
+    from tex_mcp_web.comments import follow_edits
+
+    base = "First, it alters the graph.\nLater, a shape also alters the rules.\n"
+    now = "First, it changes the graph.\nLater, a shape also alters the rules.\n"
+    start = base.index("alters")
+    (resolved, selector, edited), = follow_edits(
+        base, now, {"c": ResolvedSource("paper.tex", 1, 1, start, start + len("alters"))}).values()
+    assert resolved.line_start == 1
+    assert selector.exact == "changes"
+    assert edited
+
+
+def test_a_moved_paragraph_still_takes_its_comment():
+    from tex_mcp_web.comments import follow_edits
+
+    para = "A paragraph that the author moves to the end of the section."
+    base = f"{para}\nOther text here.\nMore text.\n"
+    now = f"Other text here.\nMore text.\n{para}\n"
+    (resolved, selector, edited), = follow_edits(
+        base, now, {"c": ResolvedSource("paper.tex", 1, 1, 0, len(para))}).values()
+    assert selector.exact == para
+    assert resolved.line_start == 3
+    assert not edited
