@@ -968,7 +968,8 @@ def follow_edits(base: str, now: str, sources: dict[str, ResolvedSource]) -> dic
     a range's start moves it, inside it widens it, words written over its words take it, and
     a delete takes away what it removes of it, all of it leaving an empty range where the
     words were. When what is left there shares little with the range's words and those
-    occur once elsewhere in *now*, as a moved paragraph's do, the range goes with them. By
+    occur once elsewhere in *now* and nowhere else in *base*, as a moved paragraph's do, the
+    range goes with them. By
     the key *sources* names each by: the range in *now*, its selector, and whether its words
     changed."""
     from . import overleaf_ot as ot
@@ -988,9 +989,11 @@ def follow_edits(base: str, now: str, sources: dict[str, ResolvedSource]) -> dic
         new_end = ot.py_index(now, r["p"] + r["n"])
         # A smallest edit cannot tell a moved paragraph from a rewritten one: the words left
         # where the range was may be another paragraph's. When they share little with the
-        # range's own words and those occur once elsewhere, the range goes with them.
+        # range's own words and those occur once elsewhere, the range goes with them. Words
+        # that were already elsewhere in *base* are another passage's, not moved ones: a word
+        # rewritten here leaves the range here, not on the same word further on.
         taken = now[new_start:new_end]
-        if (taken != words and words.strip() and now.count(words) == 1
+        if (taken != words and words.strip() and base.count(words) == 1 and now.count(words) == 1
                 and difflib.SequenceMatcher(None, words, taken).ratio() < 0.5):
             new_start = now.index(words)
             new_end = new_start + len(words)
