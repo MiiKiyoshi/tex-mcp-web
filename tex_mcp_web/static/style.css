@@ -9,8 +9,10 @@ html, body {
   padding: 0;
   height: 100%;
   /* A two-finger swipe on a trackpad that runs past the left edge is not a step back in
-     history: the page holds the gesture, on the root and inside the PDF's own scroller. */
-  overscroll-behavior-x: none;
+     history: the page holds the gesture, on the root and inside the PDF's own scroller. A
+     finger pulled down past the top on a phone is no refresh either: pulling the sidebar down
+     reloaded the page. */
+  overscroll-behavior: none;
 }
 
 /* Safari on a phone draws a button's words in its own blue unless told the colour. */
