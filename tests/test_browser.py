@@ -499,6 +499,29 @@ def test_browser_comment_actions(tmp_path: Path) -> None:
         dragged_height = browser.execute_script(
             'return document.querySelector("#sidebar").getBoundingClientRect().height')
         assert dragged_height > mobile["sidebarHeight"] + 40
+
+        # The tabs under the bar are dragged as it is, by as much as the pointer moves, and the
+        # drag chooses no tab. A press that does not move chooses one.
+        panel = '''
+          const tab = document.querySelector('.tab-btn[data-tab="compile"]').getBoundingClientRect();
+          return {height: document.querySelector("#sidebar").getBoundingClientRect().height,
+                  tab: document.querySelector(".tab-btn.active").dataset.tab,
+                  x: Math.round(tab.left + tab.width / 2), y: Math.round(tab.top + tab.height / 2)};'''
+        before = browser.execute_script(panel)
+        assert before["tab"] == "comments", before
+        drag = browser.actions("pointer", "mouse", {"pointerType": "mouse"})
+        drag.pointer_move(before["x"], before["y"]).pointer_down()
+        drag.pointer_move(before["x"], before["y"] + 30, duration=100)
+        drag.pointer_move(before["x"], before["y"] + 60, duration=100)
+        drag.pointer_up().perform()
+        after = wait_until(lambda: (lambda now: now if abs(before["height"] - 60 - now["height"]) <= 1 else None)(
+            browser.execute_script(panel)))
+        assert after["tab"] == "comments", after
+        assert abs(browser.execute_script('return Number(localStorage.getItem("texMcpPanelHeight"))') - after["height"]) <= 1
+        time.sleep(0.5)     # the quiet after a drag, in which the panel takes no click
+        browser.find_element("css selector", '.tab-btn[data-tab="compile"]').click()
+        tapped = browser.execute_script(panel)
+        assert tapped["tab"] == "compile" and tapped["height"] == after["height"], (after, tapped)
     finally:
         if browser is not None:
             browser.quit()
