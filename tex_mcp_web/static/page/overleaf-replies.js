@@ -171,7 +171,7 @@ export function createOverleafReplies({ overleaf, panel, keyHint }) {
       });
       reject.disabled = sending;
     }
-    return h("div", { class: "cmt-overleaf" },
+    return h("div", { class: "cmt-overleaf typing-box" },
       h("div", { class: "cmt-overleaf-head" }, leafIcon(),
         h("span", { text: draftedThread(comment) ? "New public thread on Overleaf"
           : draft ? "Draft of a public reply" : "Public reply on Overleaf" })),
