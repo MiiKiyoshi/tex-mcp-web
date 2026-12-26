@@ -431,7 +431,8 @@ login on the machine, or through their own SSH forward as below.
 </picture>
 
 The page is served from the machine where the agent runs, at `http://localhost:8765` or the
-port `do tex init` chose, and works by touch on a tablet or phone. If the agent runs on a
+port `do tex init` chose, and works by touch on a tablet or phone, where the box you write a
+comment in stands just above the keyboard. If the agent runs on a
 server you reach over SSH, forward that port by adding the server once to `~/.ssh/config` (on
 Windows, `C:\Users\<you>\.ssh\config`):
 
