@@ -2681,6 +2681,131 @@ def test_the_panels_left_edge_sets_its_width_and_keeps_it(tmp_path: Path) -> Non
         shared.stop()
 
 
+@chrome.not_in_safari("no touch input or touch emulation in safaridriver")
+@needs_browser
+def test_on_a_touch_screen_the_box_written_in_stands_over_the_keyboard(tmp_path: Path) -> None:
+    """A tablet's keyboard covers half the page, and the box Edit opened was under it, with nothing
+    left to scroll. The box being written in stands just over the keyboard, centred, in a page of
+    its own and in one framed by a page that tells it what is in sight; its buttons hold still under
+    the finger; and it goes back to its card once left. Two fingers with one on the panel's edge
+    zoom the page and leave the panel its size, and a long path does not widen the list."""
+    import functools
+    import http.server
+    import threading
+
+    import pymupdf
+
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Hello world.")
+        pdf.save(tmp_path / "paper.pdf")
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    base = f"http://127.0.0.1:{port}"
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "index.html").write_text(
+        f'<!doctype html><body style="margin:0"><iframe src="{base}" style="border:0;width:100vw;height:100vh"></iframe>',
+        encoding="utf-8")
+    web = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(host)))
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    browser = None
+    try:
+        shared.ensure()
+        wait_for_build(shared)
+        dough = post_json(f"{base}/comments", {"anchor": {"kind": "paper"}, "text": "How long does the dough rest?"})["id"]
+        post_json(f"{base}/comments/{dough}/reply", {"text": "kitchen/recipes/sourdough/figures/" + "a_long_name_" * 8 + ".png"})
+        browser = chrome.launch(touch=True)
+        browser.set_window_rect(x=0, y=0, width=950, height=700)
+        look = browser.execute_script
+        # Where the box with the cursor stands: [its position, how far its middle is from the
+        # window's, its foot, whether it holds the cursor's field and all its buttons].
+        box = '''
+          const box = document.activeElement.closest(".typing-box");
+          if (!box) return null;
+          const at = box.getBoundingClientRect();
+          const inside = [...box.querySelectorAll("textarea, button")].filter((part) => part.offsetParent !== null)
+            .every((part) => part.getBoundingClientRect().bottom <= at.bottom && part.getBoundingClientRect().top >= at.top);
+          return [getComputedStyle(box).position, Math.round(at.left + at.width / 2 - innerWidth / 2), Math.round(at.bottom), inside];'''
+
+        def edit():
+            wait_until(lambda: look('return document.querySelectorAll("#comments-list .cmt").length') == 1)
+            look('''const card = document.querySelector("#comments-list .cmt");
+              if (!card.querySelector(".cmt-thread")) card.querySelector(".cmt-head").click();''')
+            wait_until(lambda: look('return document.querySelector("#comments-list .cmt-edit") !== null'))
+            look('document.querySelector("#comments-list .cmt-edit").click()')
+            wait_until(lambda: look('return document.activeElement.classList.contains("entry-edit-input")'))
+
+        def tap(selector):
+            at = look('''const at = document.querySelector(arguments[0]).getBoundingClientRect();
+              return {x: Math.round(at.left + at.width / 2), y: Math.round(at.top + at.height / 2)};''', script_args=[selector])
+            browser.driver.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [at]})
+            browser.driver.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+        browser.navigate(base)
+        edit()
+        assert look('const list = document.querySelector("#comments-list"); return list.scrollWidth - list.clientWidth') == 0
+        # The keyboard, as the browser tells a page of it.
+        keyboard = '''Object.defineProperty(visualViewport, "height", {value: arguments[0], configurable: true});
+          visualViewport.dispatchEvent(new Event("resize"));'''
+        look(keyboard, script_args=[380])
+        assert look(box) == ["fixed", 0, 372, True]
+        look('const field = document.activeElement; field.value = "How long does it rest?"; field.dispatchEvent(new Event("input"));')
+        tap(".cmt-form-submit")
+        wait_until(lambda: get_json(f"{base}/comments")["comments"][0]["thread"][0]["text"] == "How long does it rest?")
+
+        # Left by the cursor, it is on its card again, with its words.
+        edit()
+        look('''const field = document.activeElement; field.value = "Rest?"; field.dispatchEvent(new Event("input")); field.blur();''')
+        assert look('''const form = document.querySelector("#comments-list .cmt .cmt-form");
+          return [getComputedStyle(form).position, form.querySelector("textarea").value];''') == ["static", "Rest?"]
+        look('document.querySelector("#comments-list .cmt-form-cancel").click()')
+
+        # The dialog of a new comment stands there too.
+        look('document.querySelector("#paper-comment-btn").click()')
+        wait_until(lambda: look('return document.activeElement.id') == "compose-text")
+        assert look(box) == ["fixed", 0, 372, True]
+        look('document.querySelector("#compose-cancel").click()')
+
+        # Two fingers, one of them on the panel's edge.
+        edge = look('''const at = document.querySelector("#sidebar-width-grip").getBoundingClientRect();
+          return {x: Math.round(at.left + at.width / 2), y: 300};''')
+        width = 'return document.querySelector("#sidebar").getBoundingClientRect().width'
+        before = look(width)
+        look('window.taken = 0; document.querySelector("#sidebar-width-grip").addEventListener("pointercancel", () => { taken += 1; });')
+        touch = lambda kind, *points: browser.driver.execute_cdp_cmd("Input.dispatchTouchEvent", {
+            "type": kind, "touchPoints": [{"x": x, "y": y, "id": each} for each, (x, y) in enumerate(points)]})
+        touch("touchStart", (edge["x"], 300))
+        touch("touchMove", (edge["x"] + 9, 300))
+        touch("touchStart", (edge["x"] + 9, 300), (edge["x"] + 90, 260))
+        for step in range(1, 8):
+            touch("touchMove", (edge["x"] + 9 - 8 * step, 300 + 6 * step), (edge["x"] + 90 + 8 * step, 260 - 6 * step))
+        touch("touchEnd")
+        wait_until(lambda: look("return taken") == 1)
+        assert look(width) == before
+        assert look('return localStorage.getItem("texMcpSidebarWidth")') is None
+
+        # Framed, the page reads its own window as whole, and stands where the framing page says.
+        browser.navigate(f"http://127.0.0.1:{web.server_address[1]}/")
+        browser.driver.switch_to.frame(browser.driver.find_element("css selector", "iframe"))
+        edit()
+        assert look(box)[2] == 692
+        browser.driver.switch_to.default_content()
+        look('''document.querySelector("iframe").contentWindow.postMessage(
+          {pageSeen: {left: 0, top: 0, width: innerWidth, height: 340}}, "*");''')
+        browser.driver.switch_to.frame(browser.driver.find_element("css selector", "iframe"))
+        wait_until(lambda: look(box) == ["fixed", 0, 332, True])
+    finally:
+        if browser is not None:
+            browser.quit()
+        web.shutdown()
+        web.server_close()
+        shared.stop()
+
+
 def paper_with_files(tmp_path: Path) -> SharedProjectServer:
     """A built paper with a folder of its own beside it, as the file panel lists it."""
     import pymupdf
