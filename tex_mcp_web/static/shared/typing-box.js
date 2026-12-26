@@ -29,10 +29,11 @@ export function attachTypingBox() {
     const page = document.documentElement;
     const [left, right] = [Math.max(0, seen.left), Math.min(page.clientWidth, seen.left + seen.width)];
     const [top, bottom] = [Math.max(0, seen.top), Math.min(page.clientHeight, seen.top + seen.height)];
-    for (const [name, pixels] of [["middle", (left + right) / 2], ["width", right - left],
-      ["under", page.clientHeight - bottom], ["height", bottom - top]]) {
-      box.style.setProperty(`--seen-${name}`, `${Math.round(pixels)}px`);
-    }
+    const pixels = (length) => `${Math.round(length)}px`;
+    box.style.setProperty("--seen-middle", pixels((left + right) / 2));
+    box.style.setProperty("--seen-width", pixels(right - left));
+    box.style.setProperty("--seen-under", pixels(page.clientHeight - bottom));
+    box.style.setProperty("--seen-height", pixels(bottom - top));
   };
 
   document.addEventListener("focusin", place);
