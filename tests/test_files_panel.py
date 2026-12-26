@@ -1,6 +1,7 @@
 """The page's file panel: the paper's own files listed, and added, renamed, moved and deleted
 into the trash, never anything else in the paper's folder or outside it."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +11,7 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from tex_mcp_web.shared import files_panel
+from tex_mcp_web.shared import files_panel, shared_file
 from tex_mcp_web.config import load_config
 from tex_mcp_web.server import TexMcpWebServer, _set_config_keys
 from tests.links import symlink
@@ -159,6 +160,23 @@ async def test_files_are_made_renamed_moved_and_deleted_into_the_trash_and_never
     assert not (paper / "fig").exists() and (paper / deleted["trash"] / "a.png").is_file()
     deleted = await (await client.post("/files/delete", json={"path": "intro.tex", "permanent": True})).json()
     assert not (paper / "intro.tex").exists() and (paper / deleted["trash"]).is_file()
+
+
+async def test_an_upload_a_scanner_holds_for_a_moment_is_put_in_place(files, monkeypatch):
+    """Windows refuses to move a file another program has open, and a virus scanner opens each one
+    just written. The upload is moved into place once it lets go."""
+    held, move = [2], os.replace
+
+    def refused(source, target):
+        if held[0] > 0:
+            held[0] -= 1
+            raise PermissionError(13, "The process cannot access the file", str(source), None, str(target))
+        move(source, target)
+
+    monkeypatch.setattr(shared_file, "WINDOWS", True)
+    monkeypatch.setattr(os, "replace", refused)
+    answer = await files.client.post("/files/upload", data=upload("fig", ("loaf.png", b"crust")))
+    assert (answer.status, held) == (200, [0])
 
 
 async def test_an_upload_keeps_a_dropped_folder_and_replaces_only_when_asked(files):
