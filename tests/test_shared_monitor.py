@@ -64,3 +64,50 @@ def test_a_monitor_ended_outright_takes_its_waiter_with_it(tmp_path: Path, monke
             if process.poll() is None:
                 process.kill()
             process.wait()
+
+
+@contextlib.contextmanager
+def claude_on_a_mac(tmp_path: Path, script: str):
+    """A process that runs *script* and that the system names as macOS names Claude Code: by its
+    file, versions/2.1.358, which the claude it was started as is a link to."""
+    version = tmp_path / "2.1.358"
+    version.symlink_to("/bin/bash")
+    session = subprocess.Popen(["claude", "-c", script + "\n:"], executable=version)
+    try:
+        yield psutil.Process(session.pid)
+    finally:
+        for process in [*psutil.Process(session.pid).children(recursive=True), session]:
+            with contextlib.suppress(psutil.Error):
+                process.kill()
+        session.wait()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows names a process by the file it was started as")
+def test_a_monitor_stays_with_a_claude_the_system_names_by_its_version(tmp_path: Path, monkeypatch) -> None:
+    """On a Mac every monitor ended as its session started, and Claude Code said so each time."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(TOOL, "monitors", tmp_path / "tex-mcp-web" / "monitor")
+    with claude_on_a_mac(tmp_path, f"{shlex.quote(sys.executable)} -m tex_mcp_web.monitor") as session:
+        assert session.name() != "claude"
+        record = TOOL.monitors / f"{session.pid}.monitor"
+        deadline = time.monotonic() + 20
+        while not (record.exists() and record.read_text()):
+            assert time.monotonic() < deadline, "the monitor did not record itself"
+            time.sleep(0.05)
+        monitor = psutil.Process(int(record.read_text()))
+        time.sleep(1.5)     # it looks for its session once a second
+        assert monitor.is_running() and monitor.status() != psutil.STATUS_ZOMBIE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows names a process by the file it was started as")
+def test_a_codex_the_system_names_by_its_build_is_still_a_codex(tmp_path: Path) -> None:
+    """A Codex under a Claude Code shell answers for its own servers, whatever file it is a link to."""
+    build = tmp_path / "codex-aarch64-apple-darwin"
+    build.symlink_to("/bin/bash")
+    with claude_on_a_mac(tmp_path, f"(exec -a codex {shlex.quote(str(build))} -c 'sleep 60; :') & wait") as session:
+        deadline = time.monotonic() + 20
+        while not (below := [each for each in session.children(recursive=True) if each.name() == "sleep"]):
+            assert time.monotonic() < deadline, "the codex did not start"
+            time.sleep(0.05)
+        assert plugin_monitor.session_of(below[0].pid) is None
+        assert plugin_monitor.session_of(session.pid) == session.pid
