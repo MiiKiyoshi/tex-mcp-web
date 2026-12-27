@@ -2360,16 +2360,20 @@ class TexMcpWebServer:
 
     @staticmethod
     def static_tag() -> str:
-        """The newest change among the files the page loads, as one path segment.
+        """The state of all the files the page loads, by name, time and size, as one path
+        segment: another as soon as any of them changes, comes or goes.
 
         It rides in the path rather than in a query: a browser that had the stylesheet
         kept serving it from its cache across restarts, and a query bumped by hand was
-        bumped for one file and forgotten for another. The files the review pages share, and
-        the page's own modules, sit in folders of their own and count as well.
+        bumped for one file and forgotten for another. A browser keeps what it got under
+        this tag for good, so a file put back to an older time must move it too.
         """
-        newest = max((path.stat().st_mtime for folder in (STATIC_DIR, STATIC_DIR / "shared", STATIC_DIR / "page")
-                      for path in folder.iterdir() if path.is_file()), default=0)
-        return f"v{int(newest)}"
+        files = []
+        for folder, _, names in os.walk(STATIC_DIR):
+            for name in names:
+                state = os.stat(os.path.join(folder, name))
+                files.append((folder, name, state.st_mtime_ns, state.st_size))
+        return f"v{int(hashlib.sha256(repr(sorted(files)).encode()).hexdigest()[:12], 16)}"
 
     async def _handle_root(self, request: web.Request) -> web.Response:
         page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
@@ -2386,10 +2390,14 @@ class TexMcpWebServer:
     async def _handle_static(self, request: web.Request) -> web.StreamResponse:
         # The tag names a moment rather than a directory: the file beneath it is the one
         # in the static directory, whatever tag was asked for.
-        target = (STATIC_DIR / re.sub(r"^v\d+/", "", request.match_info["name"])).resolve()
+        asked = request.match_info["name"]
+        target = (STATIC_DIR / re.sub(r"^v\d+/", "", asked)).resolve()
         if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             raise web.HTTPNotFound()
-        headers = {"Cache-Control": "no-cache"}
+        # Under the tag of the files as they are now, the browser need not ask again. A page
+        # loaded before an update asks under the old tag, and gets a file that is not the tag's.
+        kept = asked.startswith(self.static_tag() + "/")
+        headers = {"Cache-Control": "private, max-age=31536000, immutable" if kept else "no-cache"}
         kind = COMPRESSED.get(target.suffix)
         if kind is None or "gzip" not in request.headers.get("Accept-Encoding", ""):
             return web.FileResponse(target, headers=headers)

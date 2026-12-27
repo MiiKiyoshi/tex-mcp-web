@@ -10,6 +10,7 @@ import asyncio
 import json
 import shutil
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -267,7 +268,7 @@ async def test_root_serves_the_viewer(client):
     assert f'"/static/{tag}/style.css"' in html and f'"/static/{tag}/viewer.js"' in html
     assert f'"/static/{tag}/ace/ace.js?v=1.44.0"' in html
     tagged = await tc.get(f"/static/{tag}/style.css")
-    assert tagged.status == 200 and tagged.headers["Cache-Control"] == "no-cache"
+    assert tagged.status == 200 and "immutable" in tagged.headers["Cache-Control"]
     assert await tagged.text() == await (await tc.get("/static/style.css")).text()
     assert (await tc.get(f"/static/{tag}/../server.py")).status == 404
     # The files the review pages share are named and served under the same tag.
@@ -276,23 +277,52 @@ async def test_root_serves_the_viewer(client):
     assert shared.status == 200 and "export function createSettings" in await shared.text()
 
 
-def test_a_change_to_a_shared_file_moves_the_static_tag(tmp_path, monkeypatch):
-    """The page names its files under the tag of the newest change among them, and the files
-    the review pages share and the page's own modules, each in a folder of their own, count
-    too."""
+def test_any_change_to_a_file_the_page_loads_moves_the_static_tag(tmp_path, monkeypatch):
+    """A browser keeps for good what it got under a tag, so the tag moves with every change: in a
+    folder below too, within one second, to an older time, and as a file comes or goes."""
     from tex_mcp_web import server as server_module
 
-    (tmp_path / "shared").mkdir()
-    (tmp_path / "page").mkdir()
-    for name in ("viewer.js", "shared/look.css", "page/places.js"):
+    for name in ("viewer.js", "shared/look.css", "page/places.js", "katex/fonts/a.woff2"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("", encoding="utf-8")
-        os.utime(tmp_path / name, (1000, 1000))
+        os.utime(tmp_path / name, (3000, 3000))
     monkeypatch.setattr(server_module, "STATIC_DIR", tmp_path)
-    assert TexMcpWebServer.static_tag() == "v1000"
-    os.utime(tmp_path / "shared" / "look.css", (2000, 2000))
-    assert TexMcpWebServer.static_tag() == "v2000"
-    os.utime(tmp_path / "page" / "places.js", (3000, 3000))
-    assert TexMcpWebServer.static_tag() == "v3000"
+    tags = [TexMcpWebServer.static_tag()]
+    assert TexMcpWebServer.static_tag() == tags[0] and re.fullmatch(r"v\d+", tags[0])
+    for change in (lambda: os.utime(tmp_path / "shared" / "look.css", ns=(3000 * 10**9, 3000 * 10**9 + 1000)),
+                   lambda: os.utime(tmp_path / "page" / "places.js", (2000, 2000)),
+                   lambda: os.utime(tmp_path / "katex" / "fonts" / "a.woff2", (4000, 4000)),
+                   lambda: (tmp_path / "page" / "new.js").write_text("", encoding="utf-8"),
+                   lambda: (tmp_path / "viewer.js").unlink()):
+        change()
+        tags.append(TexMcpWebServer.static_tag())
+    assert len(set(tags)) == len(tags)
+
+
+@pytest.mark.asyncio
+async def test_a_browser_keeps_a_file_only_under_the_tag_of_the_files_as_they_are(client, tmp_path, monkeypatch):
+    """A page loaded before an update asks for files under the old tag and gets the new ones,
+    which it must not keep under it."""
+    from tex_mcp_web import server as server_module
+
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "a.js").write_text("one", encoding="utf-8")
+    monkeypatch.setattr(server_module, "STATIC_DIR", static)
+    tc, server = client
+    tag = server.static_tag()
+    kept = await tc.get(f"/static/{tag}/a.js")
+    assert "immutable" in kept.headers["Cache-Control"] and await kept.text() == "one"
+    (static / "a.js").write_text("three", encoding="utf-8")
+    for encoding in ("gzip", "identity"):
+        for path in (f"{tag}/a.js", "a.js"):
+            late = await tc.get(f"/static/{path}", headers={"Accept-Encoding": encoding})
+            assert late.headers["Cache-Control"] == "no-cache" and await late.text() == "three"
+            assert late.headers.get("Content-Encoding") == ("gzip" if encoding == "gzip" else None)
+            # Asked again with what it was given, the server says nothing changed.
+            again = await tc.get(f"/static/{path}", headers={"Accept-Encoding": encoding,
+                                                             "If-None-Match": late.headers["ETag"]})
+            assert again.status == 304 and await again.read() == b""
 
 
 @pytest.mark.asyncio
