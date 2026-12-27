@@ -564,6 +564,8 @@ class TexMcpWebServer:
         # until a build of this session succeeds. The compiler rewrites that file in place
         # while it runs, so the page is served these instead.
         self._earlier_pdf: bytes | None = None
+        # The digest of the PDF built last, which pages may ask for before pdf_digest names it.
+        self._built_digest: str | None = None
         self._compile_task: asyncio.Task[CompileResult] | None = None
         # The build that follows the running one, asked for after a file it reads changed.
         self._next_compile: asyncio.Task[CompileResult] | None = None
@@ -864,6 +866,7 @@ class TexMcpWebServer:
 
     async def _compile_once(self) -> CompileResult:
         self.compiling = True
+        self._built_digest = None
         await self.broadcast({"type": "compiling", "status": True})
         changed_pages: list[int] = []
         try:
@@ -872,6 +875,10 @@ class TexMcpWebServer:
                 compiler=self.config.compiler,
                 work_dir=self.watch_dir,
             )
+            if self.last_result.success and self.last_result.output_file:
+                # The pages fetch the new PDF while what follows is read from it.
+                self._built_digest = pdf_digest(self.last_result.output_file)
+                await self.broadcast({"type": "built", "pdf_digest": self._built_digest})
             # Reload SyncTeX
             if self.last_result.output_file and self.main_file.suffix.lower() == ".tex":
                 synctex_path = find_synctex_file(self.last_result.output_file)
@@ -2407,7 +2414,12 @@ class TexMcpWebServer:
         # The browser keeps the PDF and asks whether the file is still the same, by its time and
         # size, so a page opened again does not wait for megabytes it has. It asks each time: a
         # build writes over the file, so the digest in the address may be another PDF's by then.
-        return self._pdf_response({"Cache-Control": "private, no-cache"})
+        headers = {"Cache-Control": "private, no-cache"}
+        # A page fetching the PDF just built is not given the earlier one, which stands until the
+        # server has read the new one.
+        if self._earlier_pdf is not None and self._built_digest and request.query.get("v") == self._built_digest:
+            return web.FileResponse(self.last_result.output_file, headers=headers)
+        return self._pdf_response(headers)
 
     async def _handle_pdf_download(self, request: web.Request) -> web.StreamResponse:
         """The PDF as a file to keep, named as Overleaf names it: after the project, with

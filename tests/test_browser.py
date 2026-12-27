@@ -1230,6 +1230,72 @@ def test_a_pdf_from_an_earlier_build_shows_while_the_first_build_runs(tmp_path: 
         shared.stop()
 
 
+@needs_browser
+def test_the_new_pdf_is_fetched_once_and_the_one_before_stays_until_it_is_here(tmp_path: Path, monkeypatch) -> None:
+    """The page asks for the viewer's files and the PDF as it opens, each once and none it does not
+    use. A build's PDF is fetched once too, and the Preview shows the one before until then."""
+    import threading
+
+    from tex_mcp_web.server import TexMcpWebServer
+
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    write_page_pdf(tmp_path / "paper.pdf", 300, 450, "An earlier build.")
+    gates = builds_by_hand(monkeypatch)
+    here, asked = threading.Event(), []
+    here.set()
+    handle_pdf = TexMcpWebServer._handle_pdf
+
+    async def held(self, request):
+        import asyncio
+
+        asked.append(request.query.get("v"))
+        while not here.is_set():
+            await asyncio.sleep(0.05)
+        return await handle_pdf(self, request)
+
+    monkeypatch.setattr(TexMcpWebServer, "_handle_pdf", held)
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        wait_until(lambda: gates)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1200, height=800)
+        browser.navigate(f"http://127.0.0.1:{port}")
+        script = browser.execute_script
+        shape = lambda: script(f"""{PREVIEW_PAGE} return rect && rect.width > 50
+          ? (rect.width < rect.height ? "portrait" : "landscape") : null;""")
+        wait_until(lambda: shape() == "portrait")
+        named, loaded = script('''const viewer = (url) => /\\/embedpdf\\/|\\/pdf\\?/.test(url);
+          return [[...document.querySelectorAll("link[rel=preload], link[rel=modulepreload]")].map((link) => link.href),
+                  performance.getEntriesByType("resource").map((entry) => entry.name).filter(viewer)];''')
+        assert len(named) == 7 and sorted(named) == sorted(loaded)
+        assert len(asked) == 1
+
+        # The socket is open once the build is heard of, and the build ends with its PDF on the way.
+        wait_until(lambda: shared.server.websockets)
+        here.clear()
+        gates[0].set()
+        wait_for_build(shared)
+        status = lambda: script('return document.querySelector("#compile-status").textContent')
+        wait_until(lambda: status().startswith("✓ ok"))
+        assert shape() == "portrait" and asked[1:] == [shared.server.pdf_digest]
+        here.set()
+        wait_until(lambda: shape() == "landscape")
+        assert asked[1:] == [shared.server.pdf_digest]
+        browser.assert_quiet_console()
+    finally:
+        here.set()
+        for gate in gates:
+            gate.set()
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
 @chrome.not_in_safari("holding the page's requests needs a script that runs before the page's own")
 @needs_browser
 def test_a_build_that_ends_while_the_page_loads_shows_its_pdf(tmp_path: Path, monkeypatch) -> None:

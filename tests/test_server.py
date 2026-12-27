@@ -575,6 +575,42 @@ async def test_the_server_answers_while_a_builds_synctex_record_is_read(client_w
     assert (await building).success
 
 
+@pytest.mark.asyncio
+async def test_a_page_hears_of_a_builds_pdf_before_the_server_has_read_it(client_with_pdf, project, monkeypatch):
+    """What the server reads from a new PDF takes about as long as a page takes to fetch it. A
+    build that failed made none."""
+    from tex_mcp_web import server as server_module
+
+    tc, server = client_with_pdf
+    said = []
+    digest = pdf_digest(project / "paper.pdf")
+    # The PDF of an earlier session's build shows until the server has read the new one.
+    server._earlier_pdf, server.pdf_digest = b"earlier", "0" * 64
+
+    async def broadcast(message):
+        said.append((message["type"], message.get("pdf_digest"), server.compiling))
+        if message["type"] == "built":
+            assert await (await tc.get("/pdf", params={"v": digest})).read() == (project / "paper.pdf").read_bytes()
+            assert await (await tc.get("/pdf", params={"v": server.pdf_digest})).read() == b"earlier"
+
+    server.broadcast = broadcast
+    result = CompileResult(success=True, output_file=project / "paper.pdf")
+
+    async def build(main_file, compiler, work_dir):
+        return result
+
+    monkeypatch.setattr(server_module, "compile_tex", build)
+    await server.do_compile()
+    assert said == [("compiling", None, True), ("built", digest, True), ("compiling", None, False), ("compiled", digest, False)]
+    said.clear()
+    result = CompileResult(success=False)
+    await server.do_compile()
+    assert [kind for kind, *_ in said] == ["compiling", "compiling", "compiled"]
+    # Had the server failed to read the PDF built before, the earlier one would still be shown.
+    server._earlier_pdf = b"earlier"
+    assert await (await tc.get("/pdf", params={"v": digest})).read() == b"earlier"
+
+
 async def _source_suggestion(
     tc,
     server,

@@ -115,6 +115,7 @@ const pdf = createPdfView({
   openCompose: (...args) => panel.openCompose(...args),
   ...previewHooks({
     digest: () => paper.digest(),
+    url: () => paper.pdfUrl(),
     showWhereWritten: (selection) => places.showSelectionInSource(selection),
     scheduleTranslation: (delay) => translation.schedule(delay),
   }),
@@ -390,6 +391,9 @@ async function handleWebSocketMessage(message) {
   switch (message.type) {
     case "compiling":
       build.heardCompiling(message);
+      break;
+    case "built":
+      paper.fetchPdf(message.pdf_digest);
       break;
     case "compile_requested":
       build.heardRequested(message);
