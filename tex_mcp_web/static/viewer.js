@@ -115,6 +115,7 @@ const pdf = createPdfView({
   openCompose: (...args) => panel.openCompose(...args),
   ...previewHooks({
     digest: () => paper.digest(),
+    url: () => paper.pdfUrl(),
     showWhereWritten: (selection) => places.showSelectionInSource(selection),
     scheduleTranslation: (delay) => translation.schedule(delay),
   }),
@@ -391,6 +392,9 @@ async function handleWebSocketMessage(message) {
     case "compiling":
       build.heardCompiling(message);
       break;
+    case "built":
+      paper.fetchPdf(message.pdf_digest);
+      break;
     case "compile_requested":
       build.heardRequested(message);
       break;
@@ -488,10 +492,11 @@ async function init() {
 
   await paper.refresh();
   build.start();
-  await panel.refreshComments();
+  // The comments and the PDF viewer load side by side: the marks are drawn once both are there.
+  const comments = panel.refreshComments();
   // A git clone of the Overleaf project: where it stands shows in the top bar from the start.
   overleafSettings.loadStanding().catch((error) => console.error(error));
-  if (paper.digest()) await pdf.open(null);
+  await Promise.all([comments, paper.digest() ? pdf.open(null) : null]);
   await workspace.restore();
   socket.connect();
 }

@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
+import gzip
 import hashlib
 import hmac
 import json
@@ -141,6 +143,17 @@ def _result_to_dict(r: CompileResult | None) -> dict[str, Any] | None:
         "layout": r.layout,
         "no_main": r.no_main,
     }
+
+
+# The files sent compressed, by suffix, with their types: a third of their size, and half of the PDF
+# viewer's. Pictures and fonts are compressed as they are.
+COMPRESSED = {".js": "application/javascript", ".css": "text/css", ".wasm": "application/wasm"}
+
+
+@functools.lru_cache(maxsize=256)
+def _gzipped(path: Path, state: str) -> bytes:
+    """The file at *path*, whose *state* names its time and size, compressed."""
+    return gzip.compress(path.read_bytes(), 6)
 
 
 def _mark(path: Path) -> tuple[int, int] | None:
@@ -551,6 +564,8 @@ class TexMcpWebServer:
         # until a build of this session succeeds. The compiler rewrites that file in place
         # while it runs, so the page is served these instead.
         self._earlier_pdf: bytes | None = None
+        # The digest of the PDF built last, which pages may ask for before pdf_digest names it.
+        self._built_digest: str | None = None
         self._compile_task: asyncio.Task[CompileResult] | None = None
         # The build that follows the running one, asked for after a file it reads changed.
         self._next_compile: asyncio.Task[CompileResult] | None = None
@@ -683,6 +698,16 @@ class TexMcpWebServer:
         finally:
             WRITER.reset(token)
 
+    @web.middleware
+    async def _compressed(self, request: web.Request,
+                          handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
+        """Send a long JSON answer compressed: a hundred threads are 170 KB, and a tenth of that so."""
+        response = await handler(request)
+        if (isinstance(response, web.Response) and response.content_type == "application/json"
+                and len(response.body or b"") > 4096 and "gzip" in request.headers.get("Accept-Encoding", "")):
+            response.enable_compression(web.ContentCoding.gzip)
+        return response
+
     async def _handle_account(self, request: web.Request) -> web.Response:
         """Who is looking: the account, or null on a page that is not shared, the owner's name,
         whether the one looking is the owner, whether the page is shared, and whether it can be:
@@ -721,7 +746,7 @@ class TexMcpWebServer:
         app = web.Application(client_max_size=8 * 1024 * 1024,
                               middlewares=[only_its_own_pages("tex-mcp-web"),
                                            accounts.only_shared(accounts.owner(), lambda: self.shared),
-                                           self._only_with_its_token, self._owners_own])
+                                           self._only_with_its_token, self._owners_own, self._compressed])
         app.router.add_get("/account", self._handle_account)
         app.router.add_get("/share/accounts", self._handle_share_accounts)
         app.router.add_post("/share", self._handle_share)
@@ -841,6 +866,7 @@ class TexMcpWebServer:
 
     async def _compile_once(self) -> CompileResult:
         self.compiling = True
+        self._built_digest = None
         await self.broadcast({"type": "compiling", "status": True})
         changed_pages: list[int] = []
         try:
@@ -849,11 +875,16 @@ class TexMcpWebServer:
                 compiler=self.config.compiler,
                 work_dir=self.watch_dir,
             )
+            if self.last_result.success and self.last_result.output_file:
+                # The pages fetch the new PDF while what follows is read from it.
+                self._built_digest = pdf_digest(self.last_result.output_file)
+                await self.broadcast({"type": "built", "pdf_digest": self._built_digest})
             # Reload SyncTeX
             if self.last_result.output_file and self.main_file.suffix.lower() == ".tex":
                 synctex_path = find_synctex_file(self.last_result.output_file)
                 if synctex_path:
-                    self.synctex_data = parse_synctex(synctex_path)
+                    # Off the loop, as a long paper's takes a second, and the page is used meanwhile.
+                    self.synctex_data = await asyncio.to_thread(parse_synctex, synctex_path)
             # Refresh structure
             self.structure = parse_structure(self.watch_dir, self.main_file)
             # Compute per-page text hashes and diff against the
@@ -2329,32 +2360,59 @@ class TexMcpWebServer:
 
     @staticmethod
     def static_tag() -> str:
-        """The newest change among the files the page loads, as one path segment.
+        """The state of all the files the page loads, by name, time and size, as one path
+        segment: another as soon as any of them changes, comes or goes.
 
         It rides in the path rather than in a query: a browser that had the stylesheet
         kept serving it from its cache across restarts, and a query bumped by hand was
-        bumped for one file and forgotten for another. The files the review pages share, and
-        the page's own modules, sit in folders of their own and count as well.
+        bumped for one file and forgotten for another. A browser keeps what it got under
+        this tag for good, so a file put back to an older time must move it too.
         """
-        newest = max((path.stat().st_mtime for folder in (STATIC_DIR, STATIC_DIR / "shared", STATIC_DIR / "page")
-                      for path in folder.iterdir() if path.is_file()), default=0)
-        return f"v{int(newest)}"
+        files = []
+        for folder, _, names in os.walk(STATIC_DIR):
+            for name in names:
+                state = os.stat(os.path.join(folder, name))
+                files.append((folder, name, state.st_mtime_ns, state.st_size))
+        return f"v{int(hashlib.sha256(repr(sorted(files)).encode()).hexdigest()[:12], 16)}"
 
     async def _handle_root(self, request: web.Request) -> web.Response:
         page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         if self.PAGE_WAITS:
             page = page.replace("</head>", f"<script>window.texMcpWaits = {json.dumps(self.PAGE_WAITS)};</script>\n</head>", 1)
+        # The PDF and the viewer's engine are most of what the page waits for, so they come while the
+        # scripts still load. Only Chrome and the browsers made from it are told: Safari, and every
+        # browser of an iPad, does not use what a link fetched so and fetches it a second time.
+        if "Chrome/" in request.headers.get("User-Agent", ""):
+            ahead = ["/static/embedpdf/pdfium.wasm"]
+            if self.pdf_digest is not None:
+                ahead.append(f"/pdf?v={self.pdf_digest}")
+            links = "".join(f"<link rel=\"preload\" as=\"fetch\" crossorigin href='{address}'>\n" for address in ahead)
+            page = page.replace("</head>", f"{links}</head>", 1)
         return web.Response(text=page.replace('"/static/', f'"/static/{self.static_tag()}/'),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 
-    async def _handle_static(self, request: web.Request) -> web.FileResponse:
+    async def _handle_static(self, request: web.Request) -> web.StreamResponse:
         # The tag names a moment rather than a directory: the file beneath it is the one
         # in the static directory, whatever tag was asked for.
-        target = (STATIC_DIR / re.sub(r"^v\d+/", "", request.match_info["name"])).resolve()
+        asked = request.match_info["name"]
+        target = (STATIC_DIR / re.sub(r"^v\d+/", "", asked)).resolve()
         if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             raise web.HTTPNotFound()
-        return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
+        # Under the tag of the files as they are now, the browser need not ask again. A page
+        # loaded before an update asks under the old tag, and gets a file that is not the tag's.
+        kept = asked.startswith(self.static_tag() + "/")
+        headers = {"Cache-Control": "private, max-age=31536000, immutable" if kept else "no-cache"}
+        kind = COMPRESSED.get(target.suffix)
+        if kind is None or "gzip" not in request.headers.get("Accept-Encoding", ""):
+            return web.FileResponse(target, headers=headers)
+        state = target.stat()
+        etag = f"{state.st_mtime_ns:x}-{state.st_size:x}-gzip"
+        headers |= {"ETag": f'"{etag}"', "Vary": "Accept-Encoding"}
+        if any(known.value == etag for known in request.if_none_match or ()):
+            return web.Response(status=304, headers=headers)
+        body = await asyncio.to_thread(_gzipped, target, etag)
+        return web.Response(body=body, content_type=kind, headers={**headers, "Content-Encoding": "gzip"})
 
     def _pdf_response(self, headers: dict[str, str]) -> web.StreamResponse:
         """The PDF that pdf_digest names: an earlier build's, from the bytes kept of it, or
@@ -2366,7 +2424,15 @@ class TexMcpWebServer:
         return web.FileResponse(self.last_result.output_file, headers=headers)
 
     async def _handle_pdf(self, request: web.Request) -> web.StreamResponse:
-        return self._pdf_response({"Cache-Control": "no-store"})
+        # The browser keeps the PDF and asks whether the file is still the same, by its time and
+        # size, so a page opened again does not wait for megabytes it has. It asks each time: a
+        # build writes over the file, so the digest in the address may be another PDF's by then.
+        headers = {"Cache-Control": "private, no-cache"}
+        # A page fetching the PDF just built is not given the earlier one, which stands until the
+        # server has read the new one.
+        if self._earlier_pdf is not None and self._built_digest and request.query.get("v") == self._built_digest:
+            return web.FileResponse(self.last_result.output_file, headers=headers)
+        return self._pdf_response(headers)
 
     async def _handle_pdf_download(self, request: web.Request) -> web.StreamResponse:
         """The PDF as a file to keep, named as Overleaf names it: after the project, with
