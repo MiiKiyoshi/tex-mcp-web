@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
+import gzip
 import hashlib
 import hmac
 import json
@@ -141,6 +143,17 @@ def _result_to_dict(r: CompileResult | None) -> dict[str, Any] | None:
         "layout": r.layout,
         "no_main": r.no_main,
     }
+
+
+# The files sent compressed, by suffix, with their types: a third of their size, and half of the PDF
+# viewer's. Pictures and fonts are compressed as they are.
+COMPRESSED = {".js": "application/javascript", ".css": "text/css", ".wasm": "application/wasm"}
+
+
+@functools.lru_cache(maxsize=256)
+def _gzipped(path: Path, state: str) -> bytes:
+    """The file at *path*, whose *state* names its time and size, compressed."""
+    return gzip.compress(path.read_bytes(), 6)
 
 
 def _mark(path: Path) -> tuple[int, int] | None:
@@ -683,6 +696,16 @@ class TexMcpWebServer:
         finally:
             WRITER.reset(token)
 
+    @web.middleware
+    async def _compressed(self, request: web.Request,
+                          handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
+        """Send a long JSON answer compressed: a hundred threads are 170 KB, and a tenth of that so."""
+        response = await handler(request)
+        if (isinstance(response, web.Response) and response.content_type == "application/json"
+                and len(response.body or b"") > 4096 and "gzip" in request.headers.get("Accept-Encoding", "")):
+            response.enable_compression(web.ContentCoding.gzip)
+        return response
+
     async def _handle_account(self, request: web.Request) -> web.Response:
         """Who is looking: the account, or null on a page that is not shared, the owner's name,
         whether the one looking is the owner, whether the page is shared, and whether it can be:
@@ -721,7 +744,7 @@ class TexMcpWebServer:
         app = web.Application(client_max_size=8 * 1024 * 1024,
                               middlewares=[only_its_own_pages("tex-mcp-web"),
                                            accounts.only_shared(accounts.owner(), lambda: self.shared),
-                                           self._only_with_its_token, self._owners_own])
+                                           self._only_with_its_token, self._owners_own, self._compressed])
         app.router.add_get("/account", self._handle_account)
         app.router.add_get("/share/accounts", self._handle_share_accounts)
         app.router.add_post("/share", self._handle_share)
@@ -2348,13 +2371,23 @@ class TexMcpWebServer:
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 
-    async def _handle_static(self, request: web.Request) -> web.FileResponse:
+    async def _handle_static(self, request: web.Request) -> web.StreamResponse:
         # The tag names a moment rather than a directory: the file beneath it is the one
         # in the static directory, whatever tag was asked for.
         target = (STATIC_DIR / re.sub(r"^v\d+/", "", request.match_info["name"])).resolve()
         if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             raise web.HTTPNotFound()
-        return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
+        headers = {"Cache-Control": "no-cache"}
+        kind = COMPRESSED.get(target.suffix)
+        if kind is None or "gzip" not in request.headers.get("Accept-Encoding", ""):
+            return web.FileResponse(target, headers=headers)
+        state = target.stat()
+        etag = f"{state.st_mtime_ns:x}-{state.st_size:x}-gzip"
+        headers |= {"ETag": f'"{etag}"', "Vary": "Accept-Encoding"}
+        if any(known.value == etag for known in request.if_none_match or ()):
+            return web.Response(status=304, headers=headers)
+        body = await asyncio.to_thread(_gzipped, target, etag)
+        return web.Response(body=body, content_type=kind, headers={**headers, "Content-Encoding": "gzip"})
 
     def _pdf_response(self, headers: dict[str, str]) -> web.StreamResponse:
         """The PDF that pdf_digest names: an earlier build's, from the bytes kept of it, or

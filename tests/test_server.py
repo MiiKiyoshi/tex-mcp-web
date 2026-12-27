@@ -296,6 +296,20 @@ def test_a_change_to_a_shared_file_moves_the_static_tag(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_long_answer_is_sent_compressed_to_a_client_that_takes_it(client):
+    from tex_mcp_web.comments import PaperAnchor
+
+    tc, server = client
+    for index in range(30):
+        server.comments.add(PaperAnchor(), f"Comment {index}: " + "say it more plainly. " * 10)
+    packed = await tc.get("/comments", headers={"Accept-Encoding": "gzip"})
+    plain = await tc.get("/comments", headers={"Accept-Encoding": "identity"})
+    assert packed.headers["Content-Encoding"] == "gzip" and "Content-Encoding" not in plain.headers
+    assert await packed.json() == await plain.json()
+    assert int(packed.headers["Content-Length"]) * 4 < int(plain.headers["Content-Length"])
+
+
+@pytest.mark.asyncio
 async def test_the_page_has_the_project_logo_as_its_icon(client):
     """The page names its icon, so a browser asks for no /favicon.ico that is not there."""
     tc, server = client
