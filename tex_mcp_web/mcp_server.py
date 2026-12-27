@@ -1443,6 +1443,11 @@ def _connect_in_background(binding: "ProjectBinding") -> None:
 def main(start_dir: Path | None = None) -> None:
     """Run the MCP server with stdio transport, serving the viewer alongside."""
     _check_deps()
+    if sys.platform == "win32":
+        # A library that looks at the standard input as Windows loads it waits for as long as a read
+        # of that input does, and the agent's next message may wait for the library. So the server's
+        # libraries load before the first read, not beside it.
+        import aiohttp  # noqa: F401
     binding = ProjectBinding(Path.cwd() if start_dir is None else start_dir, on_serve=_listen_in_background)
     # A discovered paper gets its review page without waiting for a tool call. Starting
     # the review server walks the paper's sources and stats hundreds of paths, quick against
