@@ -531,9 +531,12 @@ async def test_the_pdf_downloads_named_as_overleaf_names_it(client_with_pdf, pro
 
 @pytest.mark.asyncio
 async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf, project):
-    """The browser keeps the PDF and asks each time, since a build writes over the file."""
+    """The browser keeps the PDF and asks each time, since a build writes over the file. The page
+    names the PDF in its head, so that it comes while the scripts load."""
     tc, server = client_with_pdf
     server.pdf_digest = pdf_digest(project / "paper.pdf")
+    link = f'<link rel="preload" as="fetch" crossorigin href="/pdf?v={server.pdf_digest}">'
+    assert link in await (await tc.get("/")).text()
     first = await tc.get("/pdf", params={"v": server.pdf_digest})
     assert first.status == 200 and first.headers["Cache-Control"] == "private, no-cache"
     known = {"If-None-Match": first.headers["ETag"]}
@@ -542,6 +545,8 @@ async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf,
     (project / "paper.pdf").write_bytes((await first.read())[::-1])
     again = await tc.get("/pdf", params={"v": server.pdf_digest}, headers=known)
     assert again.status == 200 and await again.read() == (await first.read())[::-1]
+    server.pdf_digest = None
+    assert "/pdf?v=" not in await (await tc.get("/")).text()
 
 
 @pytest.mark.asyncio

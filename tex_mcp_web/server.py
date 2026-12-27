@@ -2368,6 +2368,10 @@ class TexMcpWebServer:
         page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         if self.PAGE_WAITS:
             page = page.replace("</head>", f"<script>window.texMcpWaits = {json.dumps(self.PAGE_WAITS)};</script>\n</head>", 1)
+        if self.pdf_digest is not None:
+            # The PDF is most of what the page waits for, so it comes while the scripts still load.
+            page = page.replace("</head>", f'<link rel="preload" as="fetch" crossorigin href="/pdf?v={self.pdf_digest}">'
+                                           "\n</head>", 1)
         return web.Response(text=page.replace('"/static/', f'"/static/{self.static_tag()}/'),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
