@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pymupdf
@@ -63,6 +64,36 @@ def test_the_body_end_and_the_short_last_lines_are_read_from_a_two_column_page(t
     assert 0 < len(expected) < len(texts)
     assert sorted(line["text"] for line in report["short_lines"]) == expected
     assert all(int(line["width"].rstrip("%")) < 25 and line["page"] == 2 for line in report["short_lines"])
+
+
+def test_each_line_is_looked_up_once_and_several_at_a_time(tmp_path: Path, monkeypatch) -> None:
+    """A lookup reads the whole SyncTeX record, so a long paper's hundred short lines, looked up
+    three times each and one after another, held each build's PDF back for seconds."""
+    pdf = tmp_path / "paper.pdf"
+    texts = [(WORDS * 2).strip()] * 8
+    with pymupdf.open() as document:
+        page = document.new_page(width=612, height=792)
+        paragraphs(page, LEFT, texts)
+        paragraphs(page, RIGHT, texts)
+        document.save(pdf)
+    (tmp_path / "main.tex").write_text("words\n" * 900, encoding="utf-8")
+    asked, running, most = [], set(), []
+
+    def lookup(pdf_path, page, rects, watch_dir):
+        place = (page, *rects[0])
+        asked.append(place)
+        running.add(place)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.discard(place)
+        return "main.tex", round(rects[0][1]), round(rects[0][1])
+
+    monkeypatch.setattr(layout, "selection_to_source_range", lookup)
+    report = layout.check(pdf, tmp_path)
+    assert len(report["short_lines"]) + report.get("more_short_lines", 0) == 16
+    assert all(line["source"] == f"main.tex:{round(line['bbox'][1])}" for line in report["short_lines"])
+    assert len(asked) == len(set(asked))
+    assert max(most) > 1 or layout.LOOKUPS == 1
 
 
 def test_the_bibliography_is_found_by_a_handful_of_lookups() -> None:

@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from .shared import accounts, agents, shared_file
+from .shared import agents, shared_file
 
 DEFAULT_PORT = 8765
 
@@ -136,7 +136,12 @@ class Config:
 
     def shared_uids(self) -> frozenset[int] | None:
         """The uids of the accounts in share, or None while the page is not shared."""
-        return None if self.share is None else frozenset(accounts.uid_of(name) for name in self.share)
+        if self.share is None:
+            return None
+        # Only a shared page needs it, and it brings in aiohttp, which every start would wait for.
+        from .shared import accounts
+
+        return frozenset(accounts.uid_of(name) for name in self.share)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert config to dictionary (for API responses)."""
@@ -450,6 +455,8 @@ def _share(data: dict[str, Any]) -> list[str] | None:
         raise ValueError("share must be a list of account names on this machine")
     if not sys.platform.startswith("linux"):
         raise ValueError("share: sharing needs Linux, where the page can tell the accounts apart")
+    from .shared import accounts
+
     for name in raw:
         accounts.uid_of(name)
     return list(raw)

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import asyncio
 import codecs
 import json
 import logging
@@ -263,6 +262,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 def cmd_compile(args: argparse.Namespace) -> int:
+    import asyncio
+
     from .compiler import compile_tex
     from .config import get_main_file, get_watch_dir
 

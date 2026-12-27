@@ -3,14 +3,15 @@
 // server places a comment only on the PDF it was made on. Source shows words selected on it where
 // SyncTeX says they are written, and the translation follows the page it shows.
 //
-// previewHooks takes digest(), the digest of the PDF shown; showWhereWritten({ page, rects,
-// quote }), which shows words selected on a page where the source writes them (places.js); and
-// scheduleTranslation(delay). It gives the hooks createPdfView takes for these. pdfRefusal is the
-// comment panel's hook for a comment refused because its PDF is being rebuilt or was rebuilt.
+// previewHooks takes digest(), the digest of the PDF shown; url(), its address;
+// showWhereWritten({ page, rects, quote }), which shows words selected on a page where the source
+// writes them (places.js); and scheduleTranslation(delay). It gives the hooks createPdfView takes
+// for these. pdfRefusal is the comment panel's hook for a comment refused because its PDF is being
+// rebuilt or was rebuilt.
 
-export function previewHooks({ digest, showWhereWritten, scheduleTranslation }) {
+export function previewHooks({ digest, url, showWhereWritten, scheduleTranslation }) {
   return {
-    url: () => `/pdf?v=${encodeURIComponent(digest() ?? Date.now().toString())}`,
+    url,
     // Not while the page knows no PDF, as after the server started again before a build.
     words: ({ page, bbox, rects, quote, excerpt }) => (digest()
       ? [{ kind: "text_selection", quote, selection: { page, bbox, rects }, pdf_digest: digest() }, `PDF text: "${excerpt}"`]

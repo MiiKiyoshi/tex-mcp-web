@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 try:
-    import pymupdf
+    from .pdf_library import pymupdf
 except ImportError:
     pymupdf = None  # type: ignore[assignment]
 

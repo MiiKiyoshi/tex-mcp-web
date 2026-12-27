@@ -14,14 +14,15 @@ The words inside an included picture are left out.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-import pymupdf
-
+from .pdf_library import pymupdf
 from .synctex import selection_to_source_range
 
 # A paragraph's last line narrower than this share of its column counts as short.
@@ -33,6 +34,8 @@ CENTERED_ABOVE = 0.5
 INDENT = 4
 # How far, in points, a line's edge may be from its column's and still be at it.
 EDGE = 2.0
+# How many questions SyncTeX is asked at a time.
+LOOKUPS = min(8, os.cpu_count() or 1)
 # At most this many short lines are named, the first ones in reading order.
 SHORT_LIMIT = 20
 
@@ -206,9 +209,14 @@ def check(pdf_path: Path, watch_dir: Path) -> dict[str, Any]:
     shared = [bottom for bottom, count in bottoms.items() if count > 1]
     floor = float(max(shared)) if shared else None
 
+    # Each line is asked about once: SyncTeX reads its whole record again for each question.
+    placed_at: dict[int, str | None] = {}
+
     def source(line: Line) -> str | None:
-        placed = selection_to_source_range(pdf_path, line.page, [line.rect], watch_dir)
-        return f"{placed[0]}:{placed[1]}" if placed is not None else None
+        if id(line) not in placed_at:
+            placed = selection_to_source_range(pdf_path, line.page, [line.rect], watch_dir)
+            placed_at[id(line)] = f"{placed[0]}:{placed[1]}" if placed is not None else None
+        return placed_at[id(line)]
 
     def pictured(line: Line) -> bool:
         """Whether the line is a picture's own words: SyncTeX places it at the source line
@@ -233,7 +241,7 @@ def check(pdf_path: Path, watch_dir: Path) -> dict[str, Any]:
             "bbox": [round(edge, 1) for edge in last.rect],
         }
     inside = {id(line) for line in body}
-    short = []
+    narrow = []
     for column in by_column.values():
         left, right = edges[(column[0].page, column[0].column)]
         for at, (above, line) in enumerate(zip(column, column[1:]), 1):
@@ -249,16 +257,23 @@ def check(pdf_path: Path, watch_dir: Path) -> dict[str, Any]:
                         and (above.x1 - above.x0) / (right - left) >= CENTERED_ABOVE)
             if not (((full and line.x0 <= left + INDENT * line.size) or centered) and share < SHORT_LINE):
                 continue
-            # A picture's labels are not the paper's text. A bibliography's entries are set in as a list's items are, and are not the body's
-            # to shorten, wherever in the paper the bibliography is: lines SyncTeX places in a
-            # .bbl file, or set in under a line that starts with a number in brackets.
-            head = at - 1
-            while head > 0 and abs(column[head].x0 - line.x0) <= EDGE:
-                head -= 1
-            if (pictured(line) or (source(line) or "").rpartition(":")[0].endswith(".bbl")
-                    or (line.x0 > left + EDGE and re.match(r"\[\d+\]", column[head].text))):
-                continue
-            short.append((line, share))
+            narrow.append((column, at, left, share))
+    # The lines are asked about side by side, since a long paper has a hundred and more.
+    with ThreadPoolExecutor(LOOKUPS) as lookups:
+        list(lookups.map(lambda item: source(item[0][item[1]]), narrow))
+    short = []
+    for column, at, left, share in narrow:
+        line = column[at]
+        # A picture's labels are not the paper's text. A bibliography's entries are set in as a list's items are, and are not the body's
+        # to shorten, wherever in the paper the bibliography is: lines SyncTeX places in a
+        # .bbl file, or set in under a line that starts with a number in brackets.
+        head = at - 1
+        while head > 0 and abs(column[head].x0 - line.x0) <= EDGE:
+            head -= 1
+        if (pictured(line) or (source(line) or "").rpartition(":")[0].endswith(".bbl")
+                or (line.x0 > left + EDGE and re.match(r"\[\d+\]", column[head].text))):
+            continue
+        short.append((line, share))
     short.sort(key=lambda item: (item[0].page, item[0].column, item[0].base))
     if short:
         report["short_lines"] = [

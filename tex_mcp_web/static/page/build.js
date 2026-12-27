@@ -2,8 +2,8 @@
 // of the build, and what the Preview says while there is no PDF to show. While a build runs, the
 // Preview shows the PDF of the build before it.
 //
-// createBuild takes paper (digest(), setDigest(digest), refresh(), current()), pdf (view(),
-// open(view), shown()), overleaf, the page's knowledge of the Overleaf project
+// createBuild takes paper (digest(), setDigest(digest), pdfFetched(), refresh(), current()), pdf
+// (view(), open(view), shown()), overleaf, the page's knowledge of the Overleaf project
 // (overleaf-project.js), of which it reads project(), cookie() and fullSync(), source's dirty()
 // and save(), refreshComments() and showTab(name). It gives attach() and attachCompileKey(),
 // compile() and compileFromKeys(), start(), showProblems(), failed(), whether the last build
@@ -110,6 +110,10 @@ export function createBuild({ paper, pdf, overleaf, source, refreshComments, sho
     const refresh = (async () => {
       applyCompileResult(result);
       if (result.success) {
+        // The PDF of the build before stays in sight until the new one is here.
+        await paper.pdfFetched();
+        // A build that ended meanwhile shows its own.
+        if (state.appliedCompileTimestamp !== timestamp) return;
         const pdfView = pdf.view();
         if (pdfDigest === undefined) await paper.refresh();
         else paper.setDigest(pdfDigest);
