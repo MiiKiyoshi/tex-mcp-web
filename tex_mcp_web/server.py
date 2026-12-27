@@ -2366,7 +2366,10 @@ class TexMcpWebServer:
         return web.FileResponse(self.last_result.output_file, headers=headers)
 
     async def _handle_pdf(self, request: web.Request) -> web.StreamResponse:
-        return self._pdf_response({"Cache-Control": "no-store"})
+        # The browser keeps the PDF and asks whether the file is still the same, by its time and
+        # size, so a page opened again does not wait for megabytes it has. It asks each time: a
+        # build writes over the file, so the digest in the address may be another PDF's by then.
+        return self._pdf_response({"Cache-Control": "private, no-cache"})
 
     async def _handle_pdf_download(self, request: web.Request) -> web.StreamResponse:
         """The PDF as a file to keep, named as Overleaf names it: after the project, with

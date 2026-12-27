@@ -30,6 +30,7 @@ from tex_mcp_web.comments import (
     SourceRangeAnchor,
     SourceSelector,
     SuggestedEdit,
+    pdf_digest,
 )
 from tex_mcp_web.config import Config, load_config
 from tex_mcp_web.compiler import CompileResult
@@ -512,6 +513,21 @@ async def test_the_pdf_downloads_named_as_overleaf_names_it(client_with_pdf, pro
     assert resp.headers["Content-Disposition"] == (
         "attachment; filename=\"___v2__Final.pdf\"; "
         "filename*=UTF-8''%EB%85%BC%EB%AC%B8_v2__Final.pdf")
+
+
+@pytest.mark.asyncio
+async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf, project):
+    """The browser keeps the PDF and asks each time, since a build writes over the file."""
+    tc, server = client_with_pdf
+    server.pdf_digest = pdf_digest(project / "paper.pdf")
+    first = await tc.get("/pdf", params={"v": server.pdf_digest})
+    assert first.status == 200 and first.headers["Cache-Control"] == "private, no-cache"
+    known = {"If-None-Match": first.headers["ETag"]}
+    assert (await tc.get("/pdf", params={"v": server.pdf_digest}, headers=known)).status == 304
+    # Written over in place, at the same size, it is another PDF under the same address.
+    (project / "paper.pdf").write_bytes((await first.read())[::-1])
+    again = await tc.get("/pdf", params={"v": server.pdf_digest}, headers=known)
+    assert again.status == 200 and await again.read() == (await first.read())[::-1]
 
 
 async def _source_suggestion(
