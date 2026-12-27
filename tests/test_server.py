@@ -561,12 +561,9 @@ async def test_the_pdf_downloads_named_as_overleaf_names_it(client_with_pdf, pro
 
 @pytest.mark.asyncio
 async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf, project):
-    """The browser keeps the PDF and asks each time, since a build writes over the file. The page
-    names the PDF in its head, so that it comes while the scripts load."""
+    """The browser keeps the PDF and asks each time, since a build writes over the file."""
     tc, server = client_with_pdf
     server.pdf_digest = pdf_digest(project / "paper.pdf")
-    link = f'<link rel="preload" as="fetch" crossorigin href="/pdf?v={server.pdf_digest}">'
-    assert link in await (await tc.get("/")).text()
     first = await tc.get("/pdf", params={"v": server.pdf_digest})
     assert first.status == 200 and first.headers["Cache-Control"] == "private, no-cache"
     known = {"If-None-Match": first.headers["ETag"]}
@@ -575,8 +572,28 @@ async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf,
     (project / "paper.pdf").write_bytes((await first.read())[::-1])
     again = await tc.get("/pdf", params={"v": server.pdf_digest}, headers=known)
     assert again.status == 200 and await again.read() == (await first.read())[::-1]
+
+
+@pytest.mark.asyncio
+async def test_the_page_names_the_pdf_ahead_only_to_a_browser_that_uses_it(client_with_pdf, project):
+    """The PDF and the viewer's engine come while the scripts load, in Chrome. Safari would fetch
+    both a second time, and so would Chrome on an iPad, which is Safari's engine."""
+    tc, server = client_with_pdf
+    server.pdf_digest = pdf_digest(project / "paper.pdf")
+    webkit = "Mozilla/5.0 ({}) AppleWebKit/{} (KHTML, like Gecko) {} Safari/{}"
+    chrome = webkit.format("X11; Linux x86_64", "537.36", "Chrome/143.0.0.0", "537.36")
+    others = [webkit.format("Macintosh; Intel Mac OS X 10_15_7", "605.1.15", "Version/26.0", "605.1.15"),
+              webkit.format("iPad; CPU OS 26_0 like Mac OS X", "605.1.15", "CriOS/143.0.0.0 Mobile/15E148", "604.1")]
+
+    async def ahead(agent):
+        page = await (await tc.get("/", headers={"User-Agent": agent})).text()
+        return re.findall(r"""<link rel="preload" as="fetch" crossorigin href='([^']+)'>""", page)
+
+    engine = "/static/embedpdf/pdfium.wasm"
+    assert await ahead(chrome) == [engine, f"/pdf?v={server.pdf_digest}"]
+    assert [await ahead(agent) for agent in others] == [[], []]
     server.pdf_digest = None
-    assert "/pdf?v=" not in await (await tc.get("/")).text()
+    assert await ahead(chrome) == [engine]
 
 
 @pytest.mark.asyncio

@@ -1265,6 +1265,7 @@ def test_the_new_pdf_is_fetched_once_and_the_one_before_stays_until_it_is_here(t
         browser = chrome.launch()
         browser.set_window_rect(x=0, y=0, width=1200, height=800)
         browser.navigate(f"http://127.0.0.1:{port}")
+        needs_page_image(browser)
         script = browser.execute_script
         shape = lambda: script(f"""{PREVIEW_PAGE} return rect && rect.width > 50
           ? (rect.width < rect.height ? "portrait" : "landscape") : null;""")
@@ -1272,7 +1273,9 @@ def test_the_new_pdf_is_fetched_once_and_the_one_before_stays_until_it_is_here(t
         named, loaded = script('''const viewer = (url) => /\\/embedpdf\\/|\\/pdf\\?/.test(url);
           return [[...document.querySelectorAll("link[rel=preload], link[rel=modulepreload]")].map((link) => link.href),
                   performance.getEntriesByType("resource").map((entry) => entry.name).filter(viewer)];''')
-        assert len(named) == 7 and sorted(named) == sorted(loaded)
+        # Safari is not told of the PDF and the viewer's engine ahead, which it would fetch twice.
+        assert len(named) == (5 if chrome.KIND == "safari" else 7) and set(named) <= set(loaded)
+        assert len(loaded) == len(set(loaded)) == 7
         assert len(asked) == 1
 
         # The socket is open once the build is heard of, and the build ends with its PDF on the way.
