@@ -15,7 +15,7 @@ from tex_mcp_web.pdf_library import pymupdf
 print(json.dumps({{"heavy": [name for name in ("numpy", "onnxruntime") if name in sys.modules],
                   "left": [name for name, module in sys.modules.items() if module is None],
                   "heights": bool(pymupdf.TOOLS.unset_quad_corrections()),
-                  "writer": hasattr(pymupdf, "pymupdf4llm")}}))
+                  "writer": "pymupdf4llm" in vars(pymupdf)}}))
 """
 
 
