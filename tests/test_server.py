@@ -544,6 +544,32 @@ async def test_the_pdf_is_sent_again_only_when_the_file_changed(client_with_pdf,
     assert again.status == 200 and await again.read() == (await first.read())[::-1]
 
 
+@pytest.mark.asyncio
+async def test_the_server_answers_while_a_builds_synctex_record_is_read(client_with_pdf, project, monkeypatch):
+    from tex_mcp_web import server as server_module
+
+    tc, server = client_with_pdf
+    (project / "paper.synctex.gz").write_bytes(b"")
+    reading, read = threading.Event(), threading.Event()
+
+    def parse(path):
+        reading.set()
+        assert read.wait(10), "the server answered nothing while the record was read"
+        return None
+
+    async def build(main_file, compiler, work_dir):
+        return CompileResult(success=True, output_file=project / "paper.pdf")
+
+    monkeypatch.setattr(server_module, "parse_synctex", parse)
+    monkeypatch.setattr(server_module, "compile_tex", build)
+    building = asyncio.create_task(server.do_compile())
+    while not reading.is_set():
+        await asyncio.sleep(0.01)
+    assert (await tc.get("/paper")).status == 200
+    read.set()
+    assert (await building).success
+
+
 async def _source_suggestion(
     tc,
     server,

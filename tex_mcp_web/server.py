@@ -876,7 +876,8 @@ class TexMcpWebServer:
             if self.last_result.output_file and self.main_file.suffix.lower() == ".tex":
                 synctex_path = find_synctex_file(self.last_result.output_file)
                 if synctex_path:
-                    self.synctex_data = parse_synctex(synctex_path)
+                    # Off the loop, as a long paper's takes a second, and the page is used meanwhile.
+                    self.synctex_data = await asyncio.to_thread(parse_synctex, synctex_path)
             # Refresh structure
             self.structure = parse_structure(self.watch_dir, self.main_file)
             # Compute per-page text hashes and diff against the
