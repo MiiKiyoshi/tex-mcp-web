@@ -2825,6 +2825,9 @@ def test_on_a_touch_screen_the_box_written_in_stands_over_the_keyboard(tmp_path:
         look('const field = document.activeElement; field.value = "How long does it rest?"; field.dispatchEvent(new Event("input"));')
         tap(".cmt-form-submit")
         wait_until(lambda: get_json(f"{base}/comments")["comments"][0]["thread"][0]["text"] == "How long does it rest?")
+        # The page has the answer a moment after the server has the words, and closes its box then.
+        wait_until(lambda: look('''return document.querySelector("#comments-list .entry-edit-input") === null
+          && document.querySelector("#comments-list .thread-text")?.textContent === "How long does it rest?"'''))
 
         # Left by the cursor, it is on its card again, with its words.
         edit()
