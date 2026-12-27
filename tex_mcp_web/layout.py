@@ -20,8 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-import pymupdf
-
+from .pdf_library import pymupdf
 from .synctex import selection_to_source_range
 
 # A paragraph's last line narrower than this share of its column counts as short.

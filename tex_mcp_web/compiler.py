@@ -8,8 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-import pymupdf
-
+from .pdf_library import pymupdf
 from .synctex import has_synctex_record
 
 
