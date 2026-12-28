@@ -163,7 +163,7 @@ def wait_for_build(shared, timeout: float = 60.0) -> None:
 
 # The Preview's first page as drawn, and the Comment button of the bubble over a selection.
 PREVIEW_PAGE = '''const rect = document.querySelector("embedpdf-container")?.shadowRoot
-  ?.querySelector("img")?.getBoundingClientRect();'''
+  ?.querySelector("canvas")?.getBoundingClientRect();'''
 BUBBLE_COMMENT = '''Array.from(document.querySelector("embedpdf-container").shadowRoot.querySelectorAll("button"))
   .find((button) => button.textContent.trim() === "Comment" && button.getBoundingClientRect().width > 0)'''
 
@@ -1099,23 +1099,24 @@ def test_a_state_made_before_a_press_and_heard_after_its_answer_leaves_its_note(
         shared.stop()
 
 
-def write_page_pdf(path: Path, width: float, height: float, line: str) -> None:
-    """A PDF of one page with words to comment on, always at one place, and *line* under
+def write_page_pdf(path: Path, width: float, height: float, line: str, pages: int = 1) -> None:
+    """A PDF of one page, or of *pages* alike, with words to comment on, always at one place, and *line* under
     them, which tells one build's PDF from another's."""
     import pymupdf
 
     with pymupdf.open() as pdf:
-        page = pdf.new_page(width=width, height=height)
-        page.insert_text((40, 60), "A sentence to comment on.")
-        page.insert_text((40, 120), line)
+        for _ in range(pages):
+            page = pdf.new_page(width=width, height=height)
+            page.insert_text((40, 60), "A sentence to comment on.")
+            page.insert_text((40, 120), line)
         pdf.save(path)
 
 
-def builds_by_hand(monkeypatch) -> list:
+def builds_by_hand(monkeypatch, width: float = 450, height: float = 300, pages: int = 1) -> list:
     """Put builds in the server's hands that end when the test opens their gates, which the
     list given back holds in the order the builds start. A TeX engine cuts its PDF short as
     soon as it starts writing it, and so does each of these, which then writes a landscape
-    page."""
+    page, unless it is given another size or number."""
     import asyncio
     import threading
 
@@ -1131,7 +1132,7 @@ def builds_by_hand(monkeypatch) -> list:
         pdf.write_bytes(b"%PDF-1.5\n")
         while not gate.is_set():
             await asyncio.sleep(0.05)
-        write_page_pdf(pdf, 450, 300, f"Build {len(gates)}.")
+        write_page_pdf(pdf, width, height, f"Build {len(gates)}.", pages)
         return CompileResult(success=True, output_file=pdf, duration_seconds=1.0)
 
     monkeypatch.setattr(server_module, "compile_tex", build)
@@ -1222,6 +1223,58 @@ def test_a_pdf_from_an_earlier_build_shows_while_the_first_build_runs(tmp_path: 
         assert comment["thread"][0]["text"] == "Say it more plainly."
         assert comment["anchor"]["pdf_digest"] == shared.server.pdf_digest != hashlib.sha256(earlier).hexdigest()
         assert script("return window.alerted.length") == 2
+    finally:
+        for gate in gates:
+            gate.set()
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
+def test_the_preview_stays_at_its_place_over_builds(tmp_path: Path, monkeypatch) -> None:
+    """A build opens its PDF anew, at the very place that was in view: at the top, where the
+    gap over the page shows, and in the middle of a page."""
+    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
+    write_page_pdf(tmp_path / "paper.pdf", 300, 450, "An earlier build.", pages=4)
+    gates = builds_by_hand(monkeypatch, 300, 450, pages=4)
+    port = available_port()
+    config_path = tmp_path / ".tex-mcp-web.yaml"
+    config_path.write_text(f"main: paper.tex\nport: {port}\n", encoding="utf-8")
+    shared = SharedProjectServer(load_config(config_path))
+    browser = None
+    try:
+        shared.ensure()
+        base = f"http://127.0.0.1:{port}"
+        wait_until(lambda: gates)
+        browser = chrome.launch()
+        browser.set_window_rect(x=0, y=0, width=1200, height=800)
+        browser.navigate(base)
+        needs_page_image(browser)
+        script = browser.execute_script
+        top = lambda: script(f"{PREVIEW_PAGE} return rect && rect.width > 50 ? rect.top : null;")
+
+        def build_and_look():
+            """The page's place once the next build's PDF is drawn in a viewer of its own."""
+            script('window.before = document.querySelector("embedpdf-container");')
+            gates[-1].set()
+            wait_until(lambda: script('return document.querySelector("embedpdf-container") !== window.before'))
+            wait_until(lambda: top() is not None)
+            time.sleep(0.5)
+            return top()
+
+        wait_until(lambda: top() is not None)
+        first = top()
+        assert abs(build_and_look() - first) < 1.5
+
+        script("""const root = document.querySelector("embedpdf-container").shadowRoot;
+          [...root.querySelectorAll("*")].find((each) => each.scrollHeight > each.clientHeight + 300
+            && /auto|scroll/.test(getComputedStyle(each).overflowY)).scrollTop = 222;""")
+        wait_until(lambda: abs(top() - (first - 222)) < 1.5)
+        time.sleep(0.5)
+        script('document.querySelector("#compile-btn").click();')
+        wait_until(lambda: len(gates) == 2)
+        assert abs(build_and_look() - (first - 222)) < 1.5
     finally:
         for gate in gates:
             gate.set()
@@ -1765,7 +1818,7 @@ def test_the_area_button_draws_a_box_to_comment_on(tmp_path: Path) -> None:
         browser.navigate(base)
         needs_page_image(browser)
         page = wait_until(lambda: browser.execute_script(f'''
-          const image = document.querySelector("embedpdf-container")?.shadowRoot?.querySelector("img");
+          const image = document.querySelector("embedpdf-container")?.shadowRoot?.querySelector("canvas");
           const rect = image?.getBoundingClientRect();
           return rect && rect.width > 100 ? [rect.left, rect.top, rect.width / {page_width}] : false;
         '''))
@@ -1849,14 +1902,14 @@ def test_source_beside_comment_opens_the_selected_words_in_the_editor(tmp_path: 
         browser.navigate(base)
         needs_page_image(browser)
         page = wait_until(lambda: browser.execute_script(f'''
-          const image = document.querySelector("embedpdf-container")?.shadowRoot?.querySelector("img");
+          const image = document.querySelector("embedpdf-container")?.shadowRoot?.querySelector("canvas");
           const rect = image?.getBoundingClientRect();
           return rect && rect.width > 100 ? [rect.left, rect.top, rect.width / {page_width}] : false;
         '''))
         def select_words():
             image = browser.execute_script('''
               const rect = document.querySelector("embedpdf-container").shadowRoot
-                .querySelector("img").getBoundingClientRect();
+                .querySelector("canvas").getBoundingClientRect();
               return [rect.left, rect.top];
             ''')
             y = image[1] + (words.y0 + words.y1) / 2 * page[2]
@@ -1895,7 +1948,7 @@ def test_source_beside_comment_opens_the_selected_words_in_the_editor(tmp_path: 
         browser.execute_script('document.querySelector("#error-banner .err-item.err-warning").click()')
         pointed = wait_until(lambda: browser.execute_script('''
           const root = document.querySelector("embedpdf-container").shadowRoot;
-          const image = root.querySelector("img").getBoundingClientRect();
+          const image = root.querySelector("canvas").getBoundingClientRect();
           const mark = Array.from(root.querySelectorAll("div"))
             .find((node) => node.style.opacity === "0.55" && node.getBoundingClientRect().width > 0);
           if (!mark) return false;
@@ -1940,7 +1993,7 @@ def test_source_beside_comment_opens_the_selected_words_in_the_editor(tmp_path: 
             printed = pdf[0].search_for("brown fox ju")[0]
         marked = wait_until(lambda: browser.execute_script('''
           const root = document.querySelector("embedpdf-container").shadowRoot;
-          const image = root.querySelector("img").getBoundingClientRect();
+          const image = root.querySelector("canvas").getBoundingClientRect();
           const mark = Array.from(root.querySelectorAll("div"))
             .find((node) => node.style.opacity === "0.6" && node.getBoundingClientRect().width > 0);
           if (!mark) return false;
