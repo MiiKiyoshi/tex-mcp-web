@@ -25,6 +25,13 @@ CLONED = Tool(name="tex-mcp-web", package="tex_mcp_web", server="review server",
               extras="[mcp]")
 
 
+@pytest.fixture(autouse=True)
+def lock_of_its_own(tmp_path, monkeypatch):
+    """The lock an update holds is a file of the install the tests run from, and tests that
+    run at the same time would refuse one another's updates."""
+    monkeypatch.setattr(relay, "update_lock", lambda: tmp_path / ".update.lock")
+
+
 def commit(folder) -> str:
     """A git clone in *folder* with one commit, made on this machine: its short hash."""
     git = ("git", "-C", str(folder), "-c", "user.name=Ann", "-c", "user.email=ann@example.com")
@@ -150,9 +157,6 @@ async def test_an_update_runs_its_commands_apart_from_the_agents_connection(tmp_
 async def test_an_update_holds_the_lock_the_relay_waits_for(tmp_path, monkeypatch):
     """While an update moves the install, the relay that would start its code in a new server
     sees it running and waits; a second update asked meanwhile is refused."""
-    from tex_mcp_web.shared import relay
-
-    monkeypatch.setattr(relay, "update_lock", lambda: tmp_path / ".update.lock")
     seen = []
     update = Update(TOOL, __version__, lambda: True)
 
@@ -269,6 +273,60 @@ async def test_a_release_update_lands_on_the_release_and_never_on_the_commits_af
     with pytest.raises(UpdateError):
         await behind.run()
     assert behind_git("rev-parse", "HEAD") == release_commit
+
+
+async def test_a_release_of_a_history_written_anew_installs_over_the_one_before(tmp_path, monkeypatch):
+    """The project's history may be written anew, and its next release then does not follow
+    from the one installed. An install stands on a release's commit, as INSTALL.md makes it,
+    and holds no commit of its own: it moves to the new release all the same. A clone with a
+    commit of its own stays where it is, and so does one with a changed file the release would
+    write over, each with git's own words for it."""
+    async def release(self):
+        return "0.2.0"
+
+    async def run(self, *command, timeout=None):
+        return "" if command[0] == sys.executable else await RUN(self, *command, timeout=timeout)
+
+    monkeypatch.setattr(Update, "_latest", release)
+    monkeypatch.setattr(Update, "_run", run)
+    monkeypatch.setattr(Update, "way", lambda self: "checkout")
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    there = git_in(upstream)
+    there("init", "-q", "-b", "main")
+    there("commit", "-q", "--allow-empty", "-m", "first")
+    (upstream / "bread.txt").write_text("rye\n", encoding="utf-8")
+    there("add", "bread.txt")
+    there("commit", "-q", "-m", "second")
+    there("tag", "v0.1.0")
+
+    def install(name: str) -> tuple[Update, Callable]:
+        subprocess.run(["git", "clone", "-q", "--branch", "v0.1.0", str(upstream), str(tmp_path / name)],
+                       check=True, capture_output=True)
+        update = Update(TOOL, "0.1.0", lambda: True)
+        update.root = tmp_path / name
+        return update, git_in(tmp_path / name)
+
+    plain, plain_git = install("plain")
+    own, own_git = install("own")
+    own_git("commit", "-q", "--allow-empty", "-m", "a commit of one's own")
+    kept = own_git("rev-parse", "HEAD")
+    changed, changed_git = install("changed")
+    (tmp_path / "changed" / "bread.txt").write_text("spelt\n", encoding="utf-8")
+    there("commit", "-q", "--amend", "-m", "second, in other words")
+    (upstream / "bread.txt").write_text("wheat\n", encoding="utf-8")
+    there("commit", "-q", "-a", "-m", "third")
+    there("tag", "v0.2.0")
+    await plain.run()
+    assert plain_git("rev-parse", "HEAD") == there("rev-parse", "v0.2.0")
+    assert (tmp_path / "plain" / "bread.txt").read_text(encoding="utf-8") == "wheat\n"
+    with pytest.raises(UpdateError, match="fast-forward"):
+        await own.run()
+    assert own_git("rev-parse", "HEAD") == kept
+    with pytest.raises(UpdateError):
+        await changed.run()
+    assert changed_git("rev-parse", "HEAD") == changed_git("rev-parse", "v0.1.0")
+    assert (tmp_path / "changed" / "bread.txt").read_text(encoding="utf-8") == "spelt\n"
 
 
 def test_on_windows_an_update_is_refused_while_the_installs_own_program_runs(tmp_path, monkeypatch):

@@ -63,7 +63,10 @@ its file.
     "$DIR/.venv/bin/tex-mcp-web" mcp --check                          # lists the tools
 
 The checkout is the newest release, not the newest commit on GitHub. An update moves it to the
-newest release by a fast-forward only, which leaves a checkout already past it as it is.
+newest release by a fast-forward, which leaves a checkout already past it as it is. When git
+answers that it is not possible to fast-forward and `git -C "$DIR" describe --tags --exact-match`
+names a release, the project's history was written anew since that release: run
+`git -C "$DIR" checkout -q "$TAG"`.
 
 ## 4. Register
 
