@@ -69,7 +69,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
       loadModels().catch((error) => console.error(error));
       scheduleTranslation(0);
     } else if (translationShown() && translation.language === null) {
-      fetch("/translations").then((response) => response.json()).then(showTranslationHelp)
+      fetch("translations").then((response) => response.json()).then(showTranslationHelp)
         .catch((error) => console.error(error));
     }
   }
@@ -114,7 +114,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
   }
 
   async function syncTranslationFiles() {
-    const response = await fetch("/sources");
+    const response = await fetch("sources");
     if (!response.ok) return;
     const files = (await response.json()).files.filter((file) => file.endsWith(".tex"));
     const select = $("#translation-file");
@@ -150,7 +150,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     if (chosen) params.set("file", chosen);
     const request = params.toString();
     translation.request = request;
-    const response = await fetch(`/translations?${request}`);
+    const response = await fetch(`translations?${request}`);
     if (translation.request !== request) return;
     if (!response.ok) {
       // A 400 is a config that does not say which command translates, said in the body. A
@@ -303,7 +303,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
   // command's name. While none of them is in use the list chooses none, and the head names
   // the command that runs. Without models the head names the command alone.
   async function loadModels() {
-    const response = await fetch("/translation/models");
+    const response = await fetch("translation/models");
     const data = response.ok ? await response.json() : { models: [], model: null };
     const select = $("#translation-model");
     select.replaceChildren(...data.models.map((name) => h("option", { value: name, text: name })));
@@ -315,7 +315,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
   // A model chosen goes to the server by its name alone. Kept translations stay, and the
   // paragraphs not yet translated go to that model.
   async function chooseModel(name) {
-    const response = await fetch("/translation/model", {
+    const response = await fetch("translation/model", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
@@ -334,7 +334,7 @@ export function createTranslation({ wait, workspace, source, pdf, showInSource, 
     const what = data.again === 1 ? "the paragraph" : `all ${data.again} paragraphs`;
     if (!confirm(`Send ${what} of ${data.file} to ${data.translator} to translate `
       + `${data.again === 1 ? "it" : "them"} again, line by line?`)) return;
-    const response = await fetch("/translations/again", {
+    const response = await fetch("translations/again", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file: data.file }),

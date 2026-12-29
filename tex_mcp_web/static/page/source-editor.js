@@ -284,7 +284,7 @@ export function createSourceEditor({
       return false;
     }
 
-    const response = await fetch(`/source?${new URLSearchParams({ path })}`);
+    const response = await fetch(`source?${new URLSearchParams({ path })}`);
     if (!response.ok) throw new Error(await responseError(response));
     const source = await response.json();
     state.sourceLoading = true;
@@ -309,7 +309,7 @@ export function createSourceEditor({
   }
 
   async function refreshSourceFiles() {
-    const response = await fetch("/sources");
+    const response = await fetch("sources");
     if (!response.ok) throw new Error(await responseError(response));
     const result = await response.json();
     state.sourceFiles = result.files;
@@ -430,7 +430,7 @@ export function createSourceEditor({
   async function initializeSourceEditor() {
     if (state.editor) return;
     if (!window.ace) throw new Error("Ace Editor did not load");
-    window.ace.config.set("basePath", "/static/ace");
+    window.ace.config.set("basePath", "static/ace");
     // The editor is made with the viewer's keys already here.
     await vimKeysReady();
     if (state.editor) return;
@@ -523,7 +523,7 @@ export function createSourceEditor({
     const button = $("#source-save-btn");
     button.disabled = true;
     setSourceStatus("Saving…");
-    const response = await fetch(`/source?${new URLSearchParams({ path: state.sourcePath })}`, {
+    const response = await fetch(`source?${new URLSearchParams({ path: state.sourcePath })}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

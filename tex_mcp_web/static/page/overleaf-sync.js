@@ -91,7 +91,7 @@ export function createOverleafSync({
     state.syncingComments = true;
     renderOverleafThreadSync();
     try {
-      const response = await fetch("/overleaf/comments", { method: "POST" });
+      const response = await fetch("overleaf/comments", { method: "POST" });
       if (!response.ok) {
         // A cookie Overleaf turned away is asked for again.
         if (response.status === 401) overleaf.heardCookie(true);

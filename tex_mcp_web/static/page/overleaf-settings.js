@@ -116,7 +116,7 @@ export function createOverleafSettings({ overleaf, openSettings }) {
 
 
   async function connectOverleaf(change, done) {
-    const response = await fetch("/overleaf/connect", {
+    const response = await fetch("overleaf/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(change),
@@ -147,7 +147,7 @@ export function createOverleafSettings({ overleaf, openSettings }) {
     // the answer to this request: so it is cleared before the request goes.
     const refused = overleaf.cookieRefused();
     overleaf.heardCookie(false);
-    const response = await fetch("/overleaf/cookie", {
+    const response = await fetch("overleaf/cookie", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cookie: input.value }),
@@ -163,7 +163,7 @@ export function createOverleafSettings({ overleaf, openSettings }) {
   }
 
   async function forgetOverleafCookie() {
-    const response = await fetch("/overleaf/cookie", { method: "DELETE" });
+    const response = await fetch("overleaf/cookie", { method: "DELETE" });
     if (response.ok) renderOverleafStatus(await response.json());
     showSettings(response.ok ? "Cookie removed." : `Could not remove the cookie: ${await responseError(response)}`);
   }

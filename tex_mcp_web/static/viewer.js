@@ -370,7 +370,7 @@ overleaf.changed(() => {
 // picked comments go with a press for the session: with overleaf_picked, a thread from
 // Overleaf reaches the agent with its Overleaf words only when picked.
 async function callAgent(lane) {
-  const response = await fetch("/review-request", {
+  const response = await fetch("review-request", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(lane ?? { picked: panel.picked() }),
   });

@@ -21,7 +21,7 @@ export function createPaper() {
   };
 
   async function refreshPaper() {
-    const response = await fetch("/paper");
+    const response = await fetch("paper");
     if (!response.ok) throw new Error(await responseError(response));
     state.paper = await response.json();
     state.pdfDigest = state.paper.pdf_digest;
@@ -36,7 +36,7 @@ export function createPaper() {
     const fetched = { digest, over: null, url: null };
     state.fetched = fetched;
     fetched.over = (async () => {
-      const response = await fetch(`/pdf?v=${encodeURIComponent(digest)}`);
+      const response = await fetch(`pdf?v=${encodeURIComponent(digest)}`);
       if (!response.ok) return;
       const pdf = await response.blob();
       if (state.fetched === fetched) fetched.url = URL.createObjectURL(pdf);
@@ -46,7 +46,7 @@ export function createPaper() {
   function pdfUrl() {
     const { digest, url } = state.fetched;
     if (url && digest === state.pdfDigest) return url;
-    return `/pdf?v=${encodeURIComponent(state.pdfDigest ?? Date.now().toString())}`;
+    return `pdf?v=${encodeURIComponent(state.pdfDigest ?? Date.now().toString())}`;
   }
 
   return {

@@ -24,7 +24,7 @@ export function createOverleafReplies({ overleaf, panel, keyHint }) {
   // A reply sent to its thread on Overleaf: null once sent, or why not, with the files its
   // draft names that are not the same here as on Overleaf when that is the only reason.
   async function sendOverleafReply(id, text, anyway = false) {
-    const response = await fetch(`/comments/${id}/reply`, {
+    const response = await fetch(`comments/${id}/reply`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, overleaf: true, anyway }),

@@ -149,7 +149,7 @@ export function createOverleafLive({
       "delete-here": `Delete ${path} here? A copy is kept in .tex-mcp-web/overleaf-sync/kept/.`,
     }[choice];
     if (asked && !confirm(asked)) return;
-    const response = await fetch("/overleaf/sync", {
+    const response = await fetch("overleaf/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path, choice }),

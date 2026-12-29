@@ -4,33 +4,32 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>tex-mcp-web</title>
-<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="icon" type="image/png" href="static/favicon.png">
 <!-- What a browser needs to install the page as an app of its own window, fetched with the
      page's cookie so a page that asks for its token gives it. -->
-<link rel="manifest" href="/static/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="manifest" href="static/manifest.webmanifest" crossorigin="use-credentials">
 <!-- The page has a light and a dark theme of its own (shared/look.css says which is which). -->
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#faf8f2">
-<link rel="stylesheet" href="/static/shared/look.css">
-<link rel="stylesheet" href="/static/shared/comment-panel.css">
-<link rel="stylesheet" href="/static/shared/agent-bell.css">
-<link rel="stylesheet" href="/static/shared/help.css">
-<link rel="stylesheet" href="/static/shared/tab-strip.css">
-<link rel="stylesheet" href="/static/shared/update.css">
-<link rel="stylesheet" href="/static/shared/panel-grips.css">
-<link rel="stylesheet" href="/static/shared/typing-box.css">
-<link rel="stylesheet" href="/static/shared/files.css">
-<link rel="stylesheet" href="/static/shared/share.css">
-<link rel="stylesheet" href="/static/style.css">
-<script src="/static/shared/look-early.js" data-prefix="texMcp"></script>
+<link rel="stylesheet" href="static/shared/look.css">
+<link rel="stylesheet" href="static/shared/comment-panel.css">
+<link rel="stylesheet" href="static/shared/agent-bell.css">
+<link rel="stylesheet" href="static/shared/help.css">
+<link rel="stylesheet" href="static/shared/tab-strip.css">
+<link rel="stylesheet" href="static/shared/update.css">
+<link rel="stylesheet" href="static/shared/panel-grips.css">
+<link rel="stylesheet" href="static/shared/typing-box.css">
+<link rel="stylesheet" href="static/shared/files.css">
+<link rel="stylesheet" href="static/shared/share.css">
+<link rel="stylesheet" href="static/style.css">
+<script src="static/shared/look-early.js" data-prefix="texMcp"></script>
 <!-- The PDF viewer's files, asked for as the page opens: each names the next, and the page's own
-     come before them, so one after another they took eight round trips. The viewer names them
-     without the tag the server puts after "/static, so they stand in single quotes here. -->
-<link rel="modulepreload" href='/static/embedpdf/embedpdf.js?v=canvas-pages'>
-<link rel="modulepreload" href='/static/embedpdf/embedpdf-7TNsu-EA.js?v=canvas-pages'>
-<link rel="modulepreload" href='/static/embedpdf/embedpdf-7TNsu-EA.js'>
-<link rel="modulepreload" href='/static/embedpdf/direct-engine-BA2WfEti.js'>
-<link rel="modulepreload" href='/static/embedpdf/browser-BKLM0ThC-CkSOgtCM.js'>
+     come before them, so one after another they took eight round trips. -->
+<link rel="modulepreload" href="static/embedpdf/embedpdf.js?v=canvas-pages">
+<link rel="modulepreload" href="static/embedpdf/embedpdf-7TNsu-EA.js?v=canvas-pages">
+<link rel="modulepreload" href="static/embedpdf/embedpdf-7TNsu-EA.js">
+<link rel="modulepreload" href="static/embedpdf/direct-engine-BA2WfEti.js">
+<link rel="modulepreload" href="static/embedpdf/browser-BKLM0ThC-CkSOgtCM.js">
 </head>
 <body>
 <div id="app">
@@ -488,8 +487,8 @@
   </div>
 </dialog>
 
-    <script src="/static/ace/ace.js?v=1.44.0"></script>
-    <script src="/static/ace/ext-language_tools.js?v=1.44.0"></script>
-    <script type="module" src="/static/viewer.js"></script>
+    <script src="static/ace/ace.js?v=1.44.0"></script>
+    <script src="static/ace/ext-language_tools.js?v=1.44.0"></script>
+    <script type="module" src="static/viewer.js"></script>
 </body>
 </html>

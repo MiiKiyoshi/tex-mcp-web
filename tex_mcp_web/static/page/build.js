@@ -151,7 +151,7 @@ export function createBuild({ paper, pdf, overleaf, source, refreshComments, sho
   async function compile() {
     applyCompiling(true);
     try {
-      const response = await fetch("/compile", { method: "POST" });
+      const response = await fetch("compile", { method: "POST" });
       if (!response.ok) throw new Error(await responseError(response));
       await applyCompletedCompile(await response.json());
     } catch (error) {

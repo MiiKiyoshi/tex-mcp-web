@@ -60,7 +60,7 @@ export function createOverleafProject() {
   }
 
   async function read() {
-    const response = await fetch("/overleaf", { cache: "no-store" });
+    const response = await fetch("overleaf", { cache: "no-store" });
     return response.ok ? response.json() : null;
   }
 

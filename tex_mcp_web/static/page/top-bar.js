@@ -24,5 +24,5 @@ export function attachTopBar({ showSettings, digest }) {
   });
   $("#settings-btn").addEventListener("click", () => showSettings());
   $("#settings-menu-btn").addEventListener("click", () => showSettings());
-  $("#download-pdf-btn").addEventListener("click", () => h("a", { href: "/pdf/download", download: "" }).click());
+  $("#download-pdf-btn").addEventListener("click", () => h("a", { href: "pdf/download", download: "" }).click());
 }

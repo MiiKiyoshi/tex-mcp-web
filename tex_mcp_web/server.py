@@ -2376,19 +2376,21 @@ class TexMcpWebServer:
         return f"v{int(hashlib.sha256(repr(sorted(files)).encode()).hexdigest()[:12], 16)}"
 
     async def _handle_root(self, request: web.Request) -> web.Response:
+        # The page names every address from where it is, so a proxy may show it under a path of its own.
         page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        tag = self.static_tag()
         if self.PAGE_WAITS:
             page = page.replace("</head>", f"<script>window.texMcpWaits = {json.dumps(self.PAGE_WAITS)};</script>\n</head>", 1)
         # The PDF and the viewer's engine are most of what the page waits for, so they come while the
         # scripts still load. Only Chrome and the browsers made from it are told: Safari, and every
         # browser of an iPad, does not use what a link fetched so and fetches it a second time.
         if "Chrome/" in request.headers.get("User-Agent", ""):
-            ahead = ["/static/embedpdf/pdfium.wasm"]
+            ahead = [f"static/{tag}/embedpdf/pdfium.wasm"]
             if self.pdf_digest is not None:
-                ahead.append(f"/pdf?v={self.pdf_digest}")
+                ahead.append(f"pdf?v={self.pdf_digest}")
             links = "".join(f"<link rel=\"preload\" as=\"fetch\" crossorigin href='{address}'>\n" for address in ahead)
             page = page.replace("</head>", f"{links}</head>", 1)
-        return web.Response(text=page.replace('"/static/', f'"/static/{self.static_tag()}/'),
+        return web.Response(text=page.replace('"static/', f'"static/{tag}/'),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 

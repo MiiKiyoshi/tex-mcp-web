@@ -2010,7 +2010,7 @@ def test_source_beside_comment_opens_the_selected_words_in_the_editor(tmp_path: 
           const fetch = page.fetch.bind(page);
           page.shown = 0;
           page.fetch = (url, ...rest) => {
-            if (String(url).includes("/synctex/source-to-pdf-words")) page.shown += 1;
+            if (String(url).includes("synctex/source-to-pdf-words")) page.shown += 1;
             return fetch(url, ...rest);
           };
           document.querySelector("#source-vim-btn").click();
@@ -2441,7 +2441,7 @@ def test_browser_source_selection_and_split_resize(tmp_path: Path) -> None:
           window.compiles = 0;
           const fetch = window.fetch.bind(window);
           window.fetch = (url, ...rest) => {
-            if (String(url) === "/compile") window.compiles += 1;
+            if (String(url) === "compile") window.compiles += 1;
             return fetch(url, ...rest);
           };
         ''', sandbox=None)
@@ -4810,7 +4810,7 @@ def test_r_right_after_space_keeps_the_reply_box_when_the_jump_ends(tmp_path: Pa
         wait_until(lambda: script('return document.querySelectorAll("#comments-list .cmt").length === 1'))
         # The file comes slowly, as from a server far away.
         script('const page = window.wrappedJSObject || window; const fetch = page.fetch.bind(page);'
-               ' page.fetch = (url, ...rest) => String(url).startsWith("/source?")'
+               ' page.fetch = (url, ...rest) => String(url).startsWith("source?")'
                ' ? new Promise((done) => setTimeout(done, 800)).then(() => fetch(url, ...rest)) : fetch(url, ...rest);')
         script("document.activeElement.blur();")
         type_keys(browser, ["j", " ", "r", *"Shorter"])

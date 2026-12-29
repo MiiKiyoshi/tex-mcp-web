@@ -46,7 +46,7 @@ export function createPlaces({ digest, workspace, pdf, source }) {
   // The PDF page a source line compiles to.
   async function showPageOf(file, line) {
     const params = new URLSearchParams({ file, line: String(line) });
-    const response = await fetch(`/synctex/source-to-pdf?${params}`);
+    const response = await fetch(`synctex/source-to-pdf?${params}`);
     if (!response.ok) throw new Error(await responseError(response));
     const data = await response.json();
     pdf.jumpToPage(data.page);
@@ -68,7 +68,7 @@ export function createPlaces({ digest, workspace, pdf, source }) {
   }
 
   async function sourceOf({ page, rects, quote }) {
-    const response = await fetch("/synctex/pdf-to-source", {
+    const response = await fetch("synctex/pdf-to-source", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ page, rects, pdf_digest: digest() }),
@@ -87,7 +87,7 @@ export function createPlaces({ digest, workspace, pdf, source }) {
 
   async function printedOf({ file, line_start, line_end, text }) {
     if (!pdf.loaded()) return;
-    const response = await fetch("/synctex/source-to-pdf-words", {
+    const response = await fetch("synctex/source-to-pdf-words", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file, line_start, line_end, text }),

@@ -165,7 +165,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
 
   // Where the folder stands, read here without asking Overleaf: what is not committed yet.
   async function readOverleafGitState() {
-    const response = await fetch("/overleaf/git/state", { method: "POST" });
+    const response = await fetch("overleaf/git/state", { method: "POST" });
     if (response.ok) renderOverleafGit(await response.json());
   }
 
@@ -214,7 +214,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     state.overleafGitRead = Date.now();
     let response;
     try {
-      response = await fetch(`/overleaf/git/${action}`, commit
+      response = await fetch(`overleaf/git/${action}`, commit
         ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(commit) }
         : { method: "POST" });
     } finally {
@@ -264,7 +264,7 @@ export function createOverleafGit({ overleaf, gitAfterEdit }) {
     state.overleafGitRead = Date.now();
     let response;
     try {
-      response = await fetch(`/overleaf/files/${action}`, { method: "POST" });
+      response = await fetch(`overleaf/files/${action}`, { method: "POST" });
     } finally {
       // Over, answered or not. What the server says next stands, and a request that did not
       // reach it leaves the buttons to be pressed again.

@@ -76,7 +76,7 @@ export function createDefinitions({ ace, sourcePath, sourceFiles, openSource, se
     for (const path of candidates) {
       const text = path === sourcePath()
         ? editor.getValue()
-        : (await (await fetch(`/source?${new URLSearchParams({ path })}`)).json()).text;
+        : (await (await fetch(`source?${new URLSearchParams({ path })}`)).json()).text;
       const index = text?.search(pattern) ?? -1;
       if (index >= 0) {
         await jumpTo(path, text.slice(0, index).split("\n").length, { path: sourcePath(), row, column });

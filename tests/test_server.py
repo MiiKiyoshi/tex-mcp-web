@@ -265,14 +265,14 @@ async def test_root_serves_the_viewer(client):
     # The page names its files under the tag of their newest change, so a browser that
     # cached the old ones fetches the new ones, and the files under any tag are the same.
     tag = server.static_tag()
-    assert f'"/static/{tag}/style.css"' in html and f'"/static/{tag}/viewer.js"' in html
-    assert f'"/static/{tag}/ace/ace.js?v=1.44.0"' in html
+    assert f'"static/{tag}/style.css"' in html and f'"static/{tag}/viewer.js"' in html
+    assert f'"static/{tag}/ace/ace.js?v=1.44.0"' in html
     tagged = await tc.get(f"/static/{tag}/style.css")
     assert tagged.status == 200 and "immutable" in tagged.headers["Cache-Control"]
     assert await tagged.text() == await (await tc.get("/static/style.css")).text()
     assert (await tc.get(f"/static/{tag}/../server.py")).status == 404
     # The files the review pages share are named and served under the same tag.
-    assert f'"/static/{tag}/shared/look.css"' in html and f'"/static/{tag}/shared/look-early.js"' in html
+    assert f'"static/{tag}/shared/look.css"' in html and f'"static/{tag}/shared/look-early.js"' in html
     shared = await tc.get(f"/static/{tag}/shared/settings.js")
     assert shared.status == 200 and "export function createSettings" in await shared.text()
 
@@ -344,7 +344,7 @@ async def test_the_page_has_the_project_logo_as_its_icon(client):
     """The page names its icon, so a browser asks for no /favicon.ico that is not there."""
     tc, server = client
     html = await (await tc.get("/")).text()
-    assert f'<link rel="icon" type="image/png" href="/static/{server.static_tag()}/favicon.png">' in html
+    assert f'<link rel="icon" type="image/png" href="static/{server.static_tag()}/favicon.png">' in html
     icon = await tc.get(f"/static/{server.static_tag()}/favicon.png")
     assert icon.status == 200 and icon.content_type == "image/png"
     assert (await icon.read()).startswith(b"\x89PNG\r\n\x1a\n")
@@ -589,8 +589,8 @@ async def test_the_page_names_the_pdf_ahead_only_to_a_browser_that_uses_it(clien
         page = await (await tc.get("/", headers={"User-Agent": agent})).text()
         return re.findall(r"""<link rel="preload" as="fetch" crossorigin href='([^']+)'>""", page)
 
-    engine = "/static/embedpdf/pdfium.wasm"
-    assert await ahead(chrome) == [engine, f"/pdf?v={server.pdf_digest}"]
+    engine = f"static/{server.static_tag()}/embedpdf/pdfium.wasm"
+    assert await ahead(chrome) == [engine, f"pdf?v={server.pdf_digest}"]
     assert [await ahead(agent) for agent in others] == [[], []]
     server.pdf_digest = None
     assert await ahead(chrome) == [engine]

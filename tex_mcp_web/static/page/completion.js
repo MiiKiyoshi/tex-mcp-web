@@ -85,7 +85,7 @@ export function createCompletion({ sourcePath }) {
   }
 
   async function loadCompletions() {
-    const response = await fetch("/completions");
+    const response = await fetch("completions");
     if (!response.ok) return;
     completion.data = await response.json();
     // A list opened before the lists came, as just after the page opens, takes them in: it

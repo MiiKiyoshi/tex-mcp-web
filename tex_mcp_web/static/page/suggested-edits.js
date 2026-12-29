@@ -74,7 +74,7 @@ export function createSuggestedEdits({ overleaf, panel, jumpToComment }) {
   function readSuggestedEdits() {
     if (!overleaf.project() || Date.now() - suggestedRead < 10000) return;
     suggestedRead = Date.now();
-    fetch("/overleaf/changes/read", { method: "POST" }).catch((error) => console.error(error));
+    fetch("overleaf/changes/read", { method: "POST" }).catch((error) => console.error(error));
   }
 
   // Accept or reject suggested edits on Overleaf, the edits of one file in one request.
@@ -85,7 +85,7 @@ export function createSuggestedEdits({ overleaf, panel, jumpToComment }) {
     panel.renderComments();
     try {
       for (const [doc, edits] of docs) {
-        const response = await fetch(`/overleaf/changes/${action}`, {
+        const response = await fetch(`overleaf/changes/${action}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ doc, ids: edits.flatMap((item) => item.ids) }),
