@@ -9900,6 +9900,7 @@ PANEL_ALONE = """
   window.posted = 0;
   return import("/static/shared/comment-panel.js").then(({ createCommentPanel }) => {
     window.panel = createCommentPanel({
+      base: () => "",  // The routes are at the top, and this page is not.
       settings: { prefix: "panelAlone", sendOn: () => {}, sendKeyName: () => "Enter", keyLetters: () => true },
       bell: { call: async () => ({ delivered: true }) },
       compose: { posted: () => { window.posted += 1; } },

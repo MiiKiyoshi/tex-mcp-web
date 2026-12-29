@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -84,8 +86,8 @@ def test_the_shared_hook_file_goes_beside_the_tools_own_hook(tmp_path: Path) -> 
 
 
 def test_the_browser_the_tests_drive_goes_beside_the_tools_own_tests(tmp_path: Path) -> None:
-    """A tool with tests beside its package gets the browser the tests drive, tests/chrome.py,
-    with a manifest of that file alone. The tool's own tests stay as they are, and a file the
+    """A tool with tests beside its package gets the browser the tests drive, tests/chrome.py, and
+    the proxy that shows a page under a path, with a manifest of those two alone. The tool's own tests stay as they are, and a file the
     last manifest named that tex-mcp-web no longer shares leaves."""
     share_page = load_script()
     package = tmp_path / "pkg"
@@ -97,25 +99,26 @@ def test_the_browser_the_tests_drive_goes_beside_the_tools_own_tests(tmp_path: P
     (tests / "MANIFEST.json").write_text(json.dumps({"source": "tex-mcp-web 0", "files": {"old_driver.py": ""}}),
                                          encoding="utf-8")
     manifest = share_page.share_all(package)[-1]
-    source = ROOT / "tests" / "chrome.py"
-    assert manifest["files"] == {"chrome.py": hashlib.sha256(source.read_bytes()).hexdigest()}
-    assert (tests / "chrome.py").read_bytes() == source.read_bytes()
+    sources = [ROOT / "tests" / name for name in ("chrome.py", "path_proxy.py")]
+    assert manifest["files"] == {source.name: hashlib.sha256(source.read_bytes()).hexdigest() for source in sources}
+    assert all((tests / source.name).read_bytes() == source.read_bytes() for source in sources)
     assert json.loads((tests / "MANIFEST.json").read_text(encoding="utf-8")) == manifest
-    assert sorted(path.name for path in tests.iterdir()) == ["MANIFEST.json", "chrome.py", "test_page.py"]
+    assert sorted(path.name for path in tests.iterdir()) == ["MANIFEST.json", "chrome.py", "path_proxy.py", "test_page.py"]
     assert (tests / "test_page.py").read_text(encoding="utf-8") == "# the tool's own test\n"
 
 
-def test_the_browser_the_tests_drive_imports_nothing_of_a_tool() -> None:
-    """tests/chrome.py is the same bytes in every tool's tests, so what one tool's tests need
-    more of they add themselves: it imports the standard library, pytest, Selenium and psutil
-    alone, and nothing beside it."""
-    for node in ast.walk(ast.parse((ROOT / "tests" / "chrome.py").read_text(encoding="utf-8"))):
+@pytest.mark.parametrize("shared", ["chrome.py", "path_proxy.py"])
+def test_what_the_tools_tests_share_imports_nothing_of_a_tool(shared: str) -> None:
+    """tests/chrome.py and tests/path_proxy.py are the same bytes in every tool's tests, so what one
+    tool's tests need more of they add themselves: each imports the standard library, pytest,
+    Selenium and psutil alone, and nothing beside it."""
+    for node in ast.walk(ast.parse((ROOT / "tests" / shared).read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom):
-            assert not node.level, f"tests/chrome.py imports {node.module} from beside it"
+            assert not node.level, f"tests/{shared} imports {node.module} from beside it"
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for name in [node.module] if isinstance(node, ast.ImportFrom) else [alias.name for alias in node.names]:
                 top = name.split(".")[0]
-                assert top in sys.stdlib_module_names | {"pytest", "selenium", "psutil"}, f"tests/chrome.py imports {name}"
+                assert top in sys.stdlib_module_names | {"pytest", "selenium", "psutil"}, f"tests/{shared} imports {name}"
 
 
 def test_the_shared_server_modules_import_nothing_of_a_tool() -> None:
