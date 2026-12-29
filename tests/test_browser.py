@@ -1685,17 +1685,16 @@ def test_highlight_badges_leave_pdf_text_selectable(tmp_path: Path) -> None:
           return [box.left + box.width / 2, box.width];
         ''')) and page[1] > middle[1] * 1.05 and abs(page[0] - middle[0]) <= 2,
             seen=lambda: (middle, browser.execute_script(geometry)))
-        zoomed = wait_until(lambda: browser.execute_script(f'''
+        # The badge keeps its size, once it is placed again: as the gesture ends it is drawn for a
+        # moment by the size the gesture gave it.
+        sizes = '''
           const root = document.querySelector("embedpdf-container").shadowRoot;
-          const badge = root.querySelector(".tex-comment-badge");
-          const segment = root.querySelector(".tex-comment-segment");
-          if (!badge || !segment) return false;
-          const badgeWidth = badge.getBoundingClientRect().width;
-          const segmentWidth = segment.getBoundingClientRect().width;
-          return segmentWidth > {marks["segmentWidth"] * 1.1}
-            ? {{badgeWidth, segmentWidth}} : false;
-        '''))
-        assert abs(zoomed["badgeWidth"] - marks["badgeWidth"]) < 0.5
+          return [".tex-comment-badge", ".tex-comment-segment"].map((one) =>
+            root.querySelector(one)?.getBoundingClientRect().width ?? 0);
+        '''
+        wait_until(lambda: (now := browser.execute_script(sizes))[1] > marks["segmentWidth"] * 1.1
+                   and abs(now[0] - marks["badgeWidth"]) < 0.5,
+                   seen=lambda: (marks, browser.execute_script(sizes)))
 
         geometry = browser.execute_script('''
           const root = document.querySelector("embedpdf-container").shadowRoot;
