@@ -5171,7 +5171,21 @@ MARKDOWN = [
      '<strong>bold <span class="math" title="a_b">$a_b$</span></strong>, and set apart: '
      r'<span class="math display" title="\frac{a}{b}">$$ \frac{a}{b} $$</span>',
      r"$f^*$ and $x^{2}_{i}$ in bold $a_b$, and set apart: $$ \frac{a}{b} $$"),
+    # Tables: the cells' own marks, sides, a | in code, in math and escaped, a line break in a cell,
+    # rows with too few and too many cells, and one under a list's item.
+    ("Compared:\n\n| | **PDA** | Ours |\n|---|:-:|--:|\n| 보는 범위 | `a|b` | $|x|$ |\n| c\\|d | one<br>two |\nAfter",
+     'Compared:\n\n<div class="table"><table><thead><tr><th></th><th style="text-align: center;"><strong>PDA</strong></th>'
+     '<th style="text-align: right;">Ours</th></tr></thead><tbody><tr><td>보는 범위</td><td style="text-align: center;">'
+     '<code>a|b</code></td><td style="text-align: right;"><span class="math" title="|x|">$|x|$</span></td></tr>'
+     '<tr><td>c|d</td><td style="text-align: center;">one\ntwo</td><td style="text-align: right;"></td></tr></tbody></table></div>After',
+     "Compared:\n\n | PDA | Ours\n보는 범위 | a|b | $|x|$\nc|d | one two | \nAfter"),
+    ("- item\n\n  a | b\n  --|--\n  1 | 2 | 3\n  a/long/path/to/a/file.tex | it` | `s",
+     '<ul><li>item</li></ul>\n<div class="table"><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody>'
+     '<tr><td>1</td><td>2 | 3</td></tr><tr><td class="long">a/long/path/to/a/file.tex</td><td>it` | `s</td></tr></tbody></table></div>',
+     "• item\n\na | b\n1 | 2 | 3\na/long/path/to/a/file.tex | it` | `s"),
     # Written as they are.
+    ("a | b\nc | d\n\n| one |\n| two |\n\na | b\n---\n\n| a | b |\n|---|", None, None),
+    ("− a | b\n---|---", None, None),
     ("snake_case_names, __init__, a*b*c, 2*3, x * y", None, None),
     (r"\$y$ costs $5 and $10, US$5 to US$10, and $ alone", None, None),
     ("tex_mcp_web/static/shared/comment-panel.js, src/*.js and lib/*.ts, C:\\tea\\*.txt", None, None),
@@ -5186,7 +5200,7 @@ MARKDOWN = [
 
 @needs_browser
 def test_markdown_draws_an_agents_marks_and_leaves_the_rest_as_written(tmp_path: Path) -> None:
-    """A comment's words are drawn as markdown: bold, italic, code, links, fenced code, lists one
+    """A comment's words are drawn as markdown: bold, italic, code, links, fenced code, tables, lists one
     level deep and one under it, # to ### as a bold line, and math between $ and $ or $$ and $$,
     each line where it was written. Math shows as written until KaTeX draws it, and stays so
     where KaTeX cannot read it. Everything else stays as written: words with underscores,
@@ -5344,6 +5358,12 @@ def test_an_agents_reply_shows_its_markdown_and_a_closed_card_its_words(tmp_path
         gap, line = browser.execute_script(f"const bold = {reply}.querySelector('strong').getBoundingClientRect();"
                                            f" return [{reply}.querySelector('ul').getBoundingClientRect().top - bold.bottom, bold.height]")
         assert -1 <= gap < line / 2
+        # A table too wide for the card scrolls across in its own box, and the list stays still.
+        shared.server.comments.reply(asked, "| " + " | ".join(["Measured"] * 12) + " |\n" + "|---" * 12 + "|", author="agent")
+        wide = f"{card}.querySelector('.thread-text .table')"
+        wait_until(lambda: browser.execute_script(f"return {wide} !== null"))
+        assert browser.execute_script(f"const list = document.querySelector('#comments-list'), box = {wide};"
+                                      " return [box.scrollWidth > box.clientWidth, list.scrollWidth <= list.clientWidth]") == [True, True]
         # The record, opened, is the text stored.
         rejected = f"document.querySelector('[data-comment-id=\"{turned['id']}\"]')"
         browser.execute_script("const box = document.querySelector('#comment-search'); box.value = '';"
