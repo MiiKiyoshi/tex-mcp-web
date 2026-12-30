@@ -3869,6 +3869,72 @@ def test_the_files_answer_the_keys_of_a_tree(tmp_path: Path, monkeypatch) -> Non
 
 
 @needs_browser
+def test_the_file_panel_reads_only_the_folders_it_shows_and_one_time_after_another(tmp_path: Path) -> None:
+    """The panel asks the server for the folders the reader opened and no other. Told of changes
+    again and again, it reads them once more after the read under way, however many there were. A
+    search asks once the reader stops typing, shows each file in its folders, and gives the tree
+    back when it is cleared."""
+    import asyncio
+
+    shared = paper_with_files(tmp_path)
+    (tmp_path / "data" / "run1" / "plots").mkdir(parents=True)
+    (tmp_path / "data" / "run1" / "plots" / "crumb.png").write_bytes(b"x")
+    (tmp_path / "data" / "run1" / "crust.png").write_bytes(b"x")
+    browser = None
+    try:
+        shared.ensure()
+        wait_for_build(shared)
+        browser = chrome.launch()
+        browser.navigate(f"http://127.0.0.1:{shared.port}")
+        script = browser.execute_script
+        rows = lambda: [path for path, _ in script(TREE_KEYS)["rows"]]
+        script("""window.asked = []; window.slow = 0; const fetched = window.fetch;
+          window.fetch = async (url, ...rest) => {
+            if (!/^files(\\?|$)/.test(url)) return fetched(url, ...rest);
+            window.asked.push(url);
+            await new Promise((done) => setTimeout(done, window.slow));
+            return fetched(url, ...rest);
+          };""", sandbox=None)
+        asked = lambda: script("return window.asked.splice(0)", sandbox=None)
+        script('document.querySelector("#files-btn").click()')
+        wait_until(lambda: rows() == ["data", "sections", "paper.tex"])
+        assert asked() == ["files"]
+        script('document.querySelector(\'#files-tree .files-entry[title="data"]\').click()')
+        wait_until(lambda: rows() == ["data", "data/run1", "sections", "paper.tex"])
+        assert asked() == ["files?dir=data"]
+
+        # Twenty changes while a read takes half a second: that read, and one after it.
+        script("window.slow = 500;", sandbox=None)
+        (tmp_path / "data" / "run2").mkdir()
+        for _ in range(20):
+            asyncio.run_coroutine_threadsafe(shared.server.broadcast({"type": "files_changed"}), shared.loop).result(5)
+        wait_until(lambda: "data/run2" in rows())
+        time.sleep(1.5)
+        assert asked() == ["files", "files?dir=data"] * 2
+        script("window.slow = 0;", sandbox=None)
+
+        search = """const box = document.querySelector("#files-search");
+          for (const words of arguments[0]) { box.value = words; box.dispatchEvent(new Event("input")); }"""
+        script(search, [["c", "cr", "cru"]])
+        wait_until(lambda: rows() == ["data", "data/run1", "data/run1/plots", "data/run1/plots/crumb.png", "data/run1/crust.png"])
+        assert asked() == ["files?find=cru"]
+        script(search, [["no such loaf"]])
+        wait_until(lambda: script('return document.querySelector("#files-tree").textContent') == "No file names match.")
+        # A folder found by its own name opens on what it holds.
+        script(search, [["plots"]])
+        wait_until(lambda: rows() == ["data", "data/run1", "data/run1/plots"])
+        script('document.querySelector(\'#files-tree .files-entry[title="data/run1/plots"]\').click()')
+        wait_until(lambda: rows()[-1] == "data/run1/plots/crumb.png")
+        script(search, [[""]])
+        wait_until(lambda: rows() == ["data", "data/run1", "data/run2", "sections", "paper.tex"])
+        browser.assert_quiet_console()
+    finally:
+        if browser is not None:
+            browser.quit()
+        shared.stop()
+
+
+@needs_browser
 def test_unsaved_edits_are_asked_about_once_before_another_file_opens_or_theirs_goes(tmp_path: Path) -> None:
     """With unsaved edits in the editor, choosing another file asks first, and No keeps the edits
     and opens nothing else, in no new tab either. Deleting the file the edits are to asks first

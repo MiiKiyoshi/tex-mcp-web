@@ -80,8 +80,76 @@ async def test_the_list_holds_the_papers_files_and_folders_and_marks_those_the_e
     data = await (await files.client.get("/files")).json()
     assert data["root"] == "paper" and data["rename_off"] is None and data["trash_days"] == TRASH_DAYS
     assert [(entry["path"], entry.get("source")) for entry in data["entries"]] == [
-        ("build", None), ("empty", None), ("fig", None), ("fig/a.png", False), ("paper.tex", True),
-        ("style.sty", False)]
+        ("build", None), ("empty", None), ("fig", None), ("paper.tex", True), ("style.sty", False)]
+    inside = await (await files.client.get("/files", params={"dir": "fig"})).json()
+    assert [(entry["path"], entry["source"]) for entry in inside["entries"]] == [("fig/a.png", False)]
+    # A folder the page kept open that is gone is no error, and one that is not the paper's is refused.
+    assert (await (await files.client.get("/files", params={"dir": "gone"})).json())["entries"] is None
+    assert (await files.client.get("/files", params={"dir": ".git"})).status == 403
+
+
+async def test_a_folder_is_read_only_when_it_is_asked_for_and_only_its_first_thousand_are_listed(files, monkeypatch):
+    """A project may hold its data beside what is reviewed, hundreds of thousands of files on a slow
+    disk. The list walked them all at every change."""
+    for folder in ("data/run1", "data/run2/plots"):
+        (files.paper / folder).mkdir(parents=True)
+    for index in range(1003):
+        (files.paper / "data" / f"{index:04}.png").write_bytes(b"x")
+    read, scandir = [], files_panel.os.scandir
+    monkeypatch.setattr(files_panel.os, "scandir", lambda folder: read.append(Path(folder).name) or scandir(folder))
+    top = await (await files.client.get("/files")).json()
+    assert "data" in [entry["path"] for entry in top["entries"]] and top["more"] == 0
+    assert [name for name in read if name != "trash"] == ["paper"]
+    held = await (await files.client.get("/files", params={"dir": "data"})).json()
+    assert [entry["path"] for entry in held["entries"][:3]] == ["data/run1", "data/run2", "data/0000.png"]
+    assert len(held["entries"]) == 1000 and held["more"] == 5
+    assert read[-1] == "data" and "plots" not in read
+
+
+async def test_a_search_finds_files_and_folders_by_name_wherever_they_are(files, monkeypatch):
+    (files.paper / "loaves" / "Rye").mkdir(parents=True)
+    (files.paper / "loaves" / "Rye" / "rye-crust.png").write_bytes(b"x")
+    (files.paper / "loaves" / "Rye" / "rye.log").write_bytes(b"x")
+    found = await (await files.client.get("/files", params={"find": "RYE"})).json()
+    assert [(entry["path"], entry["dir"]) for entry in found["entries"]] == [
+        ("loaves/Rye", True), ("loaves/Rye/rye-crust.png", False)]
+    assert found["more"] is False
+    monkeypatch.setattr(files_panel, "FOUND_MOST", 1)
+    found = await (await files.client.get("/files", params={"find": "rye"})).json()
+    assert [entry["path"] for entry in found["entries"]] == ["loaves/Rye"] and found["more"] is True
+
+
+async def test_searches_run_one_at_a_time_and_end_with_the_page_that_asked(files, monkeypatch):
+    """Each search walks the whole folder. Those a reader typed past are given up."""
+    import asyncio
+    import threading
+
+    for index in range(5):
+        (files.paper / f"tray{index}").mkdir()
+    walking, release, read = threading.Event(), threading.Event(), []
+    shown = files_panel.FilesPanel._shown
+
+    def held(panel, folder, inside):
+        read.append(inside)
+        walking.set()
+        release.wait(5)
+        return shown(panel, folder, inside)
+
+    monkeypatch.setattr(files_panel.FilesPanel, "_shown", held)
+    first = asyncio.ensure_future(files.client.get("/files", params={"find": "tr"}))
+    while not walking.is_set():
+        await asyncio.sleep(0.01)
+    others = [asyncio.ensure_future(files.client.get("/files", params={"find": f"tray{index}"})) for index in range(3)]
+    await asyncio.sleep(0.2)
+    assert read == [""]
+    for asked in (first, *others[:2]):
+        asked.cancel()
+    await asyncio.sleep(0.2)
+    release.set()
+    found = await (await others[2]).json()
+    assert [entry["path"] for entry in found["entries"]] == ["tray2"]
+    # The first ended at the folder it was in, and the two that waited behind it never began.
+    assert read[1] == "" and read.count("") == 2
 
 
 @pytest.mark.parametrize("name", NOT_THE_PAPERS + ["LATEXMKRC", "A.AUX", "notes.txt"])
@@ -366,7 +434,7 @@ async def test_the_page_answers_while_the_list_is_walked(tmp_path: Path):
 
     app = web.Application()
     files_panel.FilesPanel(tmp_path, AsyncMock(), noun="paper", trash=Path(".tex-mcp-web") / "trash",
-                           listed=listed, source=lambda path: False, named=dict, rename_off=lambda: None,
+                           listed=listed, source=lambda: lambda path: False, named=dict, rename_off=lambda: None,
                            named_moving=AsyncMock()).add_routes(app)
     async def ping(request: web.Request) -> web.Response:
         return web.Response(text="pong")

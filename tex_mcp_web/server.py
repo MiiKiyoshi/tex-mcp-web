@@ -808,7 +808,7 @@ class TexMcpWebServer:
         self.update.add_routes(app)
         FilesPanel(self.watch_dir, lambda message: self.broadcast(message), noun="paper",
                    trash=Path(".tex-mcp-web") / "trash", listed=self._paper_file,
-                   source=lambda path: is_watched_source(path, self.watch_dir, self.config.watch, self.config.ignore),
+                   source=lambda: lambda path: is_watched_source(path, self.watch_dir, self.config.watch, self.config.ignore),
                    named=lambda: {self.config.main: "the main file the paper is built from"},
                    rename_off=lambda: FILES_RENAME_OFF if self._files_synced() else None,
                    named_moving=self._main_moving).add_routes(app)
