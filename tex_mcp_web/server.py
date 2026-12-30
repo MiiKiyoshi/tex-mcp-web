@@ -94,6 +94,7 @@ from .shared import accounts, shared_file
 from .shared.calls import Calls
 from .shared.files_panel import FilesPanel
 from .shared.own_pages import only_its_own_pages
+from .shared.page_modules import module_links
 from .shared.update import Update
 from .tool import TOOL
 from .overleaf_live import FILES, TRACKED, LivePresence
@@ -106,6 +107,8 @@ from .watcher import Watcher, is_watched_source, matches_patterns
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
+# The part of the PDF viewer that reads the PDF, which the viewer loads by import() for every paper.
+PDF_ENGINE = "embedpdf/direct-engine-BA2WfEti.js"
 
 
 # ---------------------------------------------------------------------------
@@ -2377,10 +2380,11 @@ class TexMcpWebServer:
 
     async def _handle_root(self, request: web.Request) -> web.Response:
         # The page names every address from where it is, so a proxy may show it under a path of its own.
-        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         tag = self.static_tag()
+        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace('"static/', f'"static/{tag}/')
+        head = await asyncio.to_thread(module_links, STATIC_DIR, tag, "viewer.js", PDF_ENGINE)
         if self.PAGE_WAITS:
-            page = page.replace("</head>", f"<script>window.texMcpWaits = {json.dumps(self.PAGE_WAITS)};</script>\n</head>", 1)
+            head += f"<script>window.texMcpWaits = {json.dumps(self.PAGE_WAITS)};</script>\n"
         # The PDF and the viewer's engine are most of what the page waits for, so they come while the
         # scripts still load. Only Chrome and the browsers made from it are told: Safari, and every
         # browser of an iPad, does not use what a link fetched so and fetches it a second time.
@@ -2388,9 +2392,8 @@ class TexMcpWebServer:
             ahead = [f"static/{tag}/embedpdf/pdfium.wasm"]
             if self.pdf_digest is not None:
                 ahead.append(f"pdf?v={self.pdf_digest}")
-            links = "".join(f"<link rel=\"preload\" as=\"fetch\" crossorigin href='{address}'>\n" for address in ahead)
-            page = page.replace("</head>", f"{links}</head>", 1)
-        return web.Response(text=page.replace('"static/', f'"static/{tag}/'),
+            head += "".join(f'<link rel="preload" as="fetch" crossorigin href="{address}">\n' for address in ahead)
+        return web.Response(text=page.replace("</head>", f"{head}</head>", 1),
                             content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-store"})
 

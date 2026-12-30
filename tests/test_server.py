@@ -587,7 +587,7 @@ async def test_the_page_names_the_pdf_ahead_only_to_a_browser_that_uses_it(clien
 
     async def ahead(agent):
         page = await (await tc.get("/", headers={"User-Agent": agent})).text()
-        return re.findall(r"""<link rel="preload" as="fetch" crossorigin href='([^']+)'>""", page)
+        return re.findall(r'<link rel="preload" as="fetch" crossorigin href="([^"]+)">', page)
 
     engine = f"static/{server.static_tag()}/embedpdf/pdfium.wasm"
     assert await ahead(chrome) == [engine, f"pdf?v={server.pdf_digest}"]

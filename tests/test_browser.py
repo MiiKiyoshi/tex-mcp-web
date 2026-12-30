@@ -1323,12 +1323,15 @@ def test_the_new_pdf_is_fetched_once_and_the_one_before_stays_until_it_is_here(t
         shape = lambda: script(f"""{PREVIEW_PAGE} return rect && rect.width > 50
           ? (rect.width < rect.height ? "portrait" : "landscape") : null;""")
         wait_until(lambda: shape() == "portrait")
-        named, loaded = script('''const viewer = (url) => /\\/embedpdf\\/|\\/pdf\\?/.test(url);
-          return [[...document.querySelectorAll("link[rel=preload], link[rel=modulepreload]")].map((link) => link.href),
-                  performance.getEntriesByType("resource").map((entry) => entry.name).filter(viewer)];''')
+        named, loaded = script('''return [
+          [...document.querySelectorAll("link[rel=preload], link[rel=modulepreload]")].map((link) => link.href),
+          performance.getEntriesByType("resource").map((entry) => entry.name)];''')
+        classic = script('return [...document.querySelectorAll("script[src]:not([type=module])")].map((one) => one.src);')
+        used = [url for url in loaded if re.search(r"\.js$|\.wasm$|/pdf\?", url) and url not in classic]
+        assert len(used) == len(set(used)) and len(named) == len(set(named))
         # Safari is not told of the PDF and the viewer's engine ahead, which it would fetch twice.
-        assert len(named) == (5 if chrome.KIND == "safari" else 7) and set(named) <= set(loaded)
-        assert len(loaded) == len(set(loaded)) == 7
+        assert set(used) - set(named) == ({url for url in used if not url.endswith(".js")} if chrome.KIND == "safari" else set())
+        assert set(named) <= set(used)
         assert len(asked) == 1
 
         # The socket is open once the build is heard of, and the build ends with its PDF on the way.
