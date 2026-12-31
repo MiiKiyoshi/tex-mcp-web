@@ -169,9 +169,22 @@ BUBBLE_COMMENT = '''Array.from(document.querySelector("embedpdf-container").shad
 
 
 def select_in_preview(browser, words, page_width: float) -> None:
-    """Drag across *words*, a box in PDF points on the first page of *page_width* points."""
-    left, top, scale = browser.execute_script(
-        f"{PREVIEW_PAGE} return [rect.left, rect.top, rect.width / {page_width}];")
+    """Drag across *words*, a box in PDF points on the first page of *page_width* points, once the
+    page lies still: the viewer draws a new PDF's page at its left edge and centers it a moment
+    later, and a drag measured in between misses the words."""
+    left, top, width = browser.execute_script(f"""
+      const box = () => {{ {PREVIEW_PAGE} return rect && [rect.left, rect.top, rect.width]; }};
+      return new Promise((done) => {{
+        let last = "", since = performance.now();
+        const look = () => {{
+          const now = box();
+          if (String(now) !== last) [last, since] = [String(now), performance.now()];
+          if (now && performance.now() - since > 200) done(now);
+          else setTimeout(look, 20);
+        }};
+        look();
+      }});""")
+    scale = width / page_width
     y = top + (words.y0 + words.y1) / 2 * scale
     # The pauses give Safari's driver time: without them it sometimes sends a press that
     # closely follows another as a release before the press, and the page sees no drag.
